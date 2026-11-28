@@ -1,0 +1,157 @@
+export interface BenchmarkQuote {
+  code: string;
+  name: string;
+  price: number;
+  pct_chg: number;
+  amount?: number;
+}
+
+export interface GroupSummary {
+  group: string;
+  benchmark_name: string;
+  benchmark_pct: number;
+  etf_count: number;
+  active_warn: number;
+  active_strong: number;
+  total_amount_yi: number;
+  total_main_yi: number;
+  direction_bias: "BUY" | "SELL" | "NEUTRAL";
+}
+
+export interface RealtimeQuote {
+  code: string;
+  name: string;
+  exchange: "SH" | "SZ";
+  index_group: string;
+  price: number;
+  pre_close: number;
+  open_price: number;
+  high: number;
+  low: number;
+  pct_chg: number;
+  volume: number;
+  amount: number;
+  main_net_inflow: number;
+  super_large_inflow: number;
+  large_inflow: number;
+  main_ratio_pct: number;
+  outer_vol: number;
+  inner_vol: number;
+  bid5_amount_wan: number;
+  ask5_amount_wan: number;
+  benchmark_pct: number;
+  rel_premium_pct: number;
+  source: string;
+  timestamp: string;
+  amount_1m_wan: number;
+  amount_5m_wan: number;
+  vol_ratio_1m: number;
+  vol_ratio_5m: number;
+  flow_delta_5m_wan: number;
+  outer_inner_delta_5m: number;
+  signal_level: "NORMAL" | "WARN" | "STRONG";
+  signal_direction: "BUY" | "SELL" | "NEUTRAL";
+}
+
+export interface LiveResponse {
+  now: string;
+  market_status: string;
+  source: string;
+  last_poll_at: string;
+  muted: boolean;
+  mute_state: { muted_until: string | null };
+  feishu_configured: boolean;
+  backfill_status: string;
+  benchmarks: Record<string, BenchmarkQuote>;
+  groups: GroupSummary[];
+  quotes: RealtimeQuote[];
+}
+
+export interface IntradayBar {
+  hhmm: string;
+  price: number;
+  amount_wan: number;
+  baseline_wan: number;
+  vol_ratio: number;
+}
+
+export interface IntradaySeries {
+  code: string;
+  trade_date: string;
+  pre_close: number;
+  bars: IntradayBar[];
+}
+
+export interface IntradayBatchResponse {
+  items: Record<string, IntradaySeries>;
+}
+
+export interface DailyShareAgg {
+  trade_date: string;
+  total_net_flow_yi: number;
+  total_turnover_yi: number;
+  cumulative_flow_yi: number;
+  groups: Record<string, number>;
+  hs300_close?: number;
+  hs300_pct?: number;
+}
+
+export interface ShareBreakdownRow {
+  trade_date: string;
+  code: string;
+  name: string;
+  exchange: string;
+  index_group: string;
+  total_shares_wan: number;
+  share_change_wan: number;
+  close_price: number;
+  pct_chg: number;
+  turnover_yi: number;
+  est_net_flow_yi: number;
+  source: string;
+}
+
+export interface SharesHistoryResponse {
+  latest_date: string | null;
+  daily: DailyShareAgg[];
+  latest_breakdown: ShareBreakdownRow[];
+}
+
+export interface AlertItem {
+  id: number;
+  ts: string;
+  trade_date: string;
+  level: "WARN" | "STRONG" | "HEALTH";
+  direction: "BUY" | "SELL" | "NEUTRAL";
+  category: string;
+  index_group: string;
+  codes: string[];
+  title: string;
+  summary: string;
+  metrics: Record<string, unknown>;
+  pushed: boolean;
+  push_error: string;
+  official_day_flow_yi?: number | null;
+}
+
+export interface WatchlistConfigItem {
+  code: string;
+  name: string;
+  exchange: "SH" | "SZ";
+  index_group: string;
+  enabled: boolean;
+  weight: number;
+}
+
+export interface AppConfigResponse {
+  watchlist: WatchlistConfigItem[];
+  thresholds: Record<string, number | boolean>;
+  feishu: {
+    app_id: string;
+    app_secret_masked: string;
+    has_secret: boolean;
+    receive_id: string;
+    receive_id_type: string;
+  };
+  benchmark_groups: string[];
+}

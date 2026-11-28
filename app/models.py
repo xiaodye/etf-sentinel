@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class WatchlistItem(BaseModel):
+    code: str
+    name: str
+    exchange: Literal["SH", "SZ"]
+    index_group: str = "HS300"
+    enabled: bool = True
+    weight: float = 1.0
+
+    @property
+    def em_secid(self) -> str:
+        prefix = "1" if self.exchange == "SH" else "0"
+        return f"{prefix}.{self.code}"
+
+    @property
+    def market_code(self) -> str:
+        prefix = "sh" if self.exchange == "SH" else "sz"
+        return f"{prefix}{self.code}"
+
+
+class RealtimeQuote(BaseModel):
+    code: str
+    name: str
+    exchange: str
+    index_group: str = ""
+    price: float = 0.0
+    pre_close: float = 0.0
+    open_price: float = 0.0
+    high: float = 0.0
+    low: float = 0.0
+    pct_chg: float = 0.0
+    volume: float = 0.0          # 手或份（统一换算为股/份）
+    amount: float = 0.0          # 当日累计成交额（元）
+    main_net_inflow: float = 0.0 # 东财主力净流入（元）
+    super_large_inflow: float = 0.0
+    large_inflow: float = 0.0
+    main_ratio_pct: float = 0.0
+    outer_vol: float = 0.0       # 腾讯外盘（主动买手数）
+    inner_vol: float = 0.0       # 腾讯内盘（主动卖手数）
+    bid5_amount_wan: float = 0.0 # 五档委买挂单总额（万元）
+    ask5_amount_wan: float = 0.0 # 五档委卖挂单总额（万元）
+    benchmark_pct: float = 0.0   # 跟踪基准指数涨跌幅（%）
+    rel_premium_pct: float = 0.0 # 相对基准溢价（etf_pct - benchmark_pct）
+    source: str = "eastmoney"
+    timestamp: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+    # 运行时由 detector 填充的短时指标
+    amount_1m_wan: float = 0.0
+    amount_5m_wan: float = 0.0
+    vol_ratio_1m: float = 0.0
+    vol_ratio_5m: float = 0.0
+    flow_delta_5m_wan: float = 0.0
+    outer_inner_delta_5m: float = 0.0
+    signal_level: str = "NORMAL"   # NORMAL / WARN / STRONG
+    signal_direction: str = "NEUTRAL"  # BUY / SELL / NEUTRAL
+
+
+class AlertRecord(BaseModel):
+    id: int | None = None
+    ts: str
+    trade_date: str
+    level: Literal["WARN", "STRONG", "HEALTH"]
+    direction: Literal["BUY", "SELL", "NEUTRAL"]
+    category: Literal["SINGLE", "GROUP_RESONANCE", "CROSS_RESONANCE", "SYSTEM"]
+    index_group: str = ""
+    codes: list[str] = Field(default_factory=list)
+    title: str
+    summary: str
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    pushed: bool = False
+    push_error: str = ""
+
+
+class DailyShareRecord(BaseModel):
+    trade_date: str
+    code: str
+    name: str
+    exchange: str
+    index_group: str
+    total_shares_wan: float        # 总份额（万份）
+    share_change_wan: float = 0.0  # 较前一日份额变化（万份）
+    close_price: float = 0.0
+    pct_chg: float = 0.0
+    turnover_yi: float = 0.0       # 当日成交额（亿元）
+    est_net_flow_yi: float = 0.0   # 估算净申赎金额（亿元）
+    source: str = ""

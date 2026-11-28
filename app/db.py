@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
+
+
+class Database:
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        self.db_path = Path(db_path or settings.db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS app_config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS minute_bars (
+                    code TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    hhmm TEXT NOT NULL,
+                    open_price REAL DEFAULT 0,
+                    close_price REAL DEFAULT 0,
+                    high_price REAL DEFAULT 0,
+                    low_price REAL DEFAULT 0,
+                    volume REAL DEFAULT 0,
+                    amount REAL DEFAULT 0,
+                    PRIMARY KEY (code, trade_date, hhmm)
+                );
+                CREATE INDEX IF NOT EXISTS idx_minute_bars_lookup
+                    ON minute_bars (code, hhmm, trade_date);
+
+                CREATE TABLE IF NOT EXISTS daily_shares (
+                    trade_date TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    exchange TEXT NOT NULL,
+                    index_group TEXT NOT NULL,
+                    total_shares_wan REAL NOT NULL,
+                    share_change_wan REAL DEFAULT 0,
+                    close_price REAL DEFAULT 0,
+                    pct_chg REAL DEFAULT 0,
+                    turnover_yi REAL DEFAULT 0,
+                    est_net_flow_yi REAL DEFAULT 0,
+                    source TEXT DEFAULT '',
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (trade_date, code)
+                );
+                CREATE INDEX IF NOT EXISTS idx_daily_shares_date
+                    ON daily_shares (trade_date DESC);
+
+                CREATE TABLE IF NOT EXISTS daily_benchmarks (
+                    trade_date TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    close_price REAL DEFAULT 0,
+                    pct_chg REAL DEFAULT 0,
+                    turnover_yi REAL DEFAULT 0,
+                    PRIMARY KEY (trade_date, code)
+                );
+
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    index_group TEXT DEFAULT '',
+                    codes_json TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    metrics_json TEXT NOT NULL,
+                    pushed INTEGER DEFAULT 0,
+                    push_error TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts (ts DESC);
+                CREATE INDEX IF NOT EXISTS idx_alerts_date ON alerts (trade_date DESC);
+                """
+            )
+            # 初始化默认配置（若不存在）
+            if not self._get_raw(conn, "watchlist"):
+                self._set_raw(conn, "watchlist", DEFAULT_WATCHLIST)
+            if not self._get_raw(conn, "thresholds"):
+                self._set_raw(conn, "thresholds", DEFAULT_THRESHOLDS)
+            if not self._get_raw(conn, "feishu"):
+                self._set_raw(
+                    conn,
+                    "feishu",
+                    {
+                        "app_id": settings.feishu_app_id,
+                        "app_secret": settings.feishu_app_secret,
+                        "receive_id": settings.feishu_receive_id,
+                        "receive_id_type": settings.feishu_receive_id_type,
+                    },
+                )
+            if not self._get_raw(conn, "mute_state"):
+                self._set_raw(conn, "mute_state", {"muted_until": None})
+
+    @staticmethod
+    def _get_raw(conn: sqlite3.Connection, key: str) -> Any:
+        row = conn.execute("SELECT value FROM app_config WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    @staticmethod
+    def _set_raw(conn: sqlite3.Connection, key: str, value: Any) -> None:
+        conn.execute(
+            """
+            INSERT INTO app_config (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+            """,
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+
+    # -------- Config Helpers --------
+    def get_config(self, key: str, default: Any = None) -> Any:
+        with self.connect() as conn:
+            val = self._get_raw(conn, key)
+            return default if val is None else val
+
+    def set_config(self, key: str, value: Any) -> None:
+        with self.connect() as conn:
+            self._set_raw(conn, key, value)
+
+    def get_watchlist(self) -> list[dict[str, Any]]:
+        return self.get_config("watchlist", DEFAULT_WATCHLIST)
+
+    def get_thresholds(self) -> dict[str, Any]:
+        stored = self.get_config("thresholds", {})
+        merged = dict(DEFAULT_THRESHOLDS)
+        merged.update(stored)
+        return merged
+
+    def get_feishu_config(self) -> dict[str, str]:
+        stored = self.get_config("feishu", {})
+        # 环境变量优先补全空值
+        return {
+            "app_id": stored.get("app_id") or settings.feishu_app_id,
+            "app_secret": stored.get("app_secret") or settings.feishu_app_secret,
+            "receive_id": stored.get("receive_id") or settings.feishu_receive_id,
+            "receive_id_type": stored.get("receive_id_type") or settings.feishu_receive_id_type or "open_id",
+        }
+
+    # -------- Minute Bars & Baselines --------
+    def upsert_minute_bars(self, rows: list[tuple[Any, ...]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO minute_bars
+                    (code, trade_date, hhmm, open_price, close_price, high_price, low_price, volume, amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code, trade_date, hhmm) DO UPDATE SET
+                    open_price=excluded.open_price,
+                    close_price=excluded.close_price,
+                    high_price=excluded.high_price,
+                    low_price=excluded.low_price,
+                    volume=excluded.volume,
+                    amount=excluded.amount
+                """,
+                rows,
+            )
+            return len(rows)
+
+    def get_minute_baseline_map(
+        self, code: str, exclude_date: str, lookback_days: int = 10
+    ) -> dict[str, float]:
+        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）"""
+        with self.connect() as conn:
+            dates = [
+                r["trade_date"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT trade_date FROM minute_bars
+                    WHERE code = ? AND trade_date < ?
+                    ORDER BY trade_date DESC
+                    LIMIT ?
+                    """,
+                    (code, exclude_date, lookback_days),
+                ).fetchall()
+            ]
+            if not dates:
+                return {}
+            placeholders = ",".join("?" for _ in dates)
+            rows = conn.execute(
+                f"""
+                SELECT hhmm, AVG(amount) AS avg_amt
+                FROM minute_bars
+                WHERE code = ? AND trade_date IN ({placeholders})
+                GROUP BY hhmm
+                """,
+                [code, *dates],
+            ).fetchall()
+            return {r["hhmm"]: float(r["avg_amt"] or 0.0) for r in rows}
+
+    def get_intraday_bars(self, code: str, trade_date: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT hhmm, open_price, close_price, high_price, low_price, volume, amount
+                FROM minute_bars
+                WHERE code = ? AND trade_date = ?
+                ORDER BY hhmm ASC
+                """,
+                (code, trade_date),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_latest_minute_date(self, code: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(trade_date) AS d FROM minute_bars WHERE code = ?", (code,)
+            ).fetchone()
+            return row["d"] if row and row["d"] else None
+
+    # -------- Daily Shares & Benchmarks --------
+    def upsert_daily_shares(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_shares
+                    (trade_date, code, name, exchange, index_group, total_shares_wan,
+                     share_change_wan, close_price, pct_chg, turnover_yi, est_net_flow_yi, source, updated_at)
+                VALUES (:trade_date, :code, :name, :exchange, :index_group, :total_shares_wan,
+                        :share_change_wan, :close_price, :pct_chg, :turnover_yi, :est_net_flow_yi, :source, CURRENT_TIMESTAMP)
+                ON CONFLICT(trade_date, code) DO UPDATE SET
+                    name=excluded.name,
+                    index_group=excluded.index_group,
+                    total_shares_wan=excluded.total_shares_wan,
+                    share_change_wan=CASE WHEN excluded.share_change_wan != 0 THEN excluded.share_change_wan ELSE daily_shares.share_change_wan END,
+                    close_price=CASE WHEN excluded.close_price > 0 THEN excluded.close_price ELSE daily_shares.close_price END,
+                    pct_chg=CASE WHEN excluded.close_price > 0 THEN excluded.pct_chg ELSE daily_shares.pct_chg END,
+                    turnover_yi=CASE WHEN excluded.turnover_yi > 0 THEN excluded.turnover_yi ELSE daily_shares.turnover_yi END,
+                    est_net_flow_yi=CASE WHEN excluded.est_net_flow_yi != 0 THEN excluded.est_net_flow_yi ELSE daily_shares.est_net_flow_yi END,
+                    source=excluded.source,
+                    updated_at=CURRENT_TIMESTAMP
+                """,
+                rows,
+            )
+            self._recalculate_share_deltas(conn)
+            return len(rows)
+
+    @staticmethod
+    def _recalculate_share_deltas(conn: sqlite3.Connection) -> None:
+        """按每只 ETF 的日期顺序重算 share_change_wan 与 est_net_flow_yi，确保绝对准确"""
+        codes = [r["code"] for r in conn.execute("SELECT DISTINCT code FROM daily_shares").fetchall()]
+        for code in codes:
+            recs = conn.execute(
+                """
+                SELECT trade_date, total_shares_wan, close_price
+                FROM daily_shares
+                WHERE code = ?
+                ORDER BY trade_date ASC
+                """,
+                (code,),
+            ).fetchall()
+            prev_shares: float | None = None
+            updates = []
+            for r in recs:
+                cur_shares = float(r["total_shares_wan"] or 0.0)
+                price = float(r["close_price"] or 0.0)
+                if prev_shares is not None and prev_shares > 0 and cur_shares > 0:
+                    delta_wan = round(cur_shares - prev_shares, 2)
+                    # 万份 * 元 / 10000 = 亿元
+                    est_yi = round(delta_wan * price / 10000.0, 2) if price > 0 else 0.0
+                else:
+                    delta_wan = 0.0
+                    est_yi = 0.0
+                updates.append((delta_wan, est_yi, r["trade_date"], code))
+                if cur_shares > 0:
+                    prev_shares = cur_shares
+            if updates:
+                conn.executemany(
+                    """
+                    UPDATE daily_shares
+                    SET share_change_wan = ?, est_net_flow_yi = ?
+                    WHERE trade_date = ? AND code = ?
+                    """,
+                    updates,
+                )
+
+    def get_daily_shares_history(self, days: int = 35) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            dates = [
+                r["trade_date"]
+                for r in conn.execute(
+                    "SELECT DISTINCT trade_date FROM daily_shares ORDER BY trade_date DESC LIMIT ?",
+                    (days,),
+                ).fetchall()
+            ]
+            if not dates:
+                return []
+            placeholders = ",".join("?" for _ in dates)
+            rows = conn.execute(
+                f"""
+                SELECT * FROM daily_shares
+                WHERE trade_date IN ({placeholders})
+                ORDER BY trade_date ASC, index_group ASC, code ASC
+                """,
+                dates,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_shares_for_date(self, trade_date: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM daily_shares WHERE trade_date = ? ORDER BY est_net_flow_yi DESC",
+                (trade_date,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_latest_share_date(self) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT MAX(trade_date) AS d FROM daily_shares").fetchone()
+            return row["d"] if row and row["d"] else None
+
+    def upsert_daily_benchmarks(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_benchmarks (trade_date, code, name, close_price, pct_chg, turnover_yi)
+                VALUES (:trade_date, :code, :name, :close_price, :pct_chg, :turnover_yi)
+                ON CONFLICT(trade_date, code) DO UPDATE SET
+                    close_price=excluded.close_price,
+                    pct_chg=excluded.pct_chg,
+                    turnover_yi=excluded.turnover_yi
+                """,
+                rows,
+            )
+            return len(rows)
+
+    def get_benchmark_history(self, code: str = "000300", days: int = 45) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT trade_date, code, name, close_price, pct_chg, turnover_yi
+                FROM daily_benchmarks
+                WHERE code = ?
+                ORDER BY trade_date DESC
+                LIMIT ?
+                """,
+                (code, days),
+            ).fetchall()
+            return [dict(r) for r in reversed(rows)]
+
+    # -------- Alerts --------
+    def insert_alert(self, alert: dict[str, Any]) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO alerts
+                    (ts, trade_date, level, direction, category, index_group, codes_json, title, summary, metrics_json, pushed, push_error)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    alert["ts"],
+                    alert["trade_date"],
+                    alert["level"],
+                    alert["direction"],
+                    alert["category"],
+                    alert.get("index_group", ""),
+                    json.dumps(alert.get("codes", []), ensure_ascii=False),
+                    alert["title"],
+                    alert["summary"],
+                    json.dumps(alert.get("metrics", {}), ensure_ascii=False),
+                    1 if alert.get("pushed") else 0,
+                    alert.get("push_error", ""),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_alerts(
+        self, limit: int = 100, trade_date: str | None = None, level: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses = []
+        params: list[Any] = []
+        if trade_date:
+            clauses.append("trade_date = ?")
+            params.append(trade_date)
+        if level:
+            clauses.append("level = ?")
+            params.append(level)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d["codes"] = json.loads(d.pop("codes_json", "[]"))
+                d["metrics"] = json.loads(d.pop("metrics_json", "{}"))
+                d["pushed"] = bool(d["pushed"])
+                result.append(d)
+            return result
+
+
+db = Database()
