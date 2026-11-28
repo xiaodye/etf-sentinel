@@ -60,6 +60,22 @@ async def index() -> FileResponse:
     return FileResponse(WEB_ROOT / "index.html", headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
+@app.get("/favicon.svg")
+async def favicon_svg() -> FileResponse:
+    p = WEB_ROOT / "favicon.svg"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="favicon not found")
+    return FileResponse(p, media_type="image/svg+xml")
+
+
+@app.get("/favicon.ico")
+async def favicon_ico() -> FileResponse:
+    p = WEB_ROOT / "favicon.svg"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="favicon not found")
+    return FileResponse(p, media_type="image/svg+xml")
+
+
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     return {
