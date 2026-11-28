@@ -9,6 +9,7 @@ import {
   Chip,
   Select,
   SelectItem,
+  Spinner,
   Table,
   TableBody,
   TableCell,
@@ -22,17 +23,37 @@ import {
   Expand,
   LayoutGrid,
   List,
-  Sparkles,
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
-import type { IntradaySeries, RealtimeQuote } from "../types/api";
+import type {
+  ChartPeriod,
+  DailySubPane,
+  IntradaySeries,
+  KlineSeries,
+  RealtimeQuote,
+} from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 
+export const PERIOD_OPTIONS: Array<{ key: ChartPeriod; label: string }> = [
+  { key: "intraday", label: "分时" },
+  { key: "5m", label: "5分" },
+  { key: "15m", label: "15分" },
+  { key: "60m", label: "60分" },
+  { key: "1d", label: "日K" },
+  { key: "1w", label: "周K" },
+];
+
 interface EtfGridWallProps {
   quotes: RealtimeQuote[];
+  period: ChartPeriod;
+  onChangePeriod: (p: ChartPeriod) => void;
+  dailySubPane: DailySubPane;
+  onChangeDailySubPane: (s: DailySubPane) => void;
+  klineLoading: boolean;
   intradayMap: Record<string, IntradaySeries>;
+  klineMap: Record<string, KlineSeries>;
   selectedGroup: string;
   onSelectGroup: (g: string) => void;
   onOpenDetail: (code: string) => void;
@@ -43,7 +64,13 @@ type SortKey = "default" | "vol_ratio_5m" | "amount" | "pct_chg" | "rel_premium_
 
 export const EtfGridWall: React.FC<EtfGridWallProps> = ({
   quotes,
+  period,
+  onChangePeriod,
+  dailySubPane,
+  onChangeDailySubPane,
+  klineLoading,
   intradayMap,
+  klineMap,
   selectedGroup,
   onSelectGroup,
   onOpenDetail,
@@ -134,24 +161,72 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
     <div className="space-y-3">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-bold tracking-tight">
-            核心宽基实时分时墙
-            {selectedGroup !== "ALL" && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* 全局周期联动切换组 */}
+          <ButtonGroup size="sm" variant="bordered">
+            {PERIOD_OPTIONS.map((opt) => (
               <Button
-                size="sm"
-                variant="light"
-                color="primary"
-                className="ml-2 h-6 px-2 text-xs"
-                onPress={() => onSelectGroup("ALL")}
+                key={opt.key}
+                color={period === opt.key ? "primary" : "default"}
+                variant={period === opt.key ? "solid" : "bordered"}
+                className="min-w-12 px-2.5 text-xs font-semibold"
+                onPress={() => onChangePeriod(opt.key)}
               >
-                清除分组筛选 ({selectedGroup})
+                {opt.label}
               </Button>
+            ))}
+          </ButtonGroup>
+
+          {/* 日K专属副图切换：成交额 vs 官方净申赎资金柱 */}
+          {period === "1d" && (
+            <ButtonGroup size="sm" variant="flat">
+              <Button
+                color={dailySubPane === "volume" ? "secondary" : "default"}
+                variant={dailySubPane === "volume" ? "flat" : "bordered"}
+                className="px-2.5 text-xs"
+                onPress={() => onChangeDailySubPane("volume")}
+              >
+                副图: 成交额
+              </Button>
+              <Button
+                color={dailySubPane === "net_flow" ? "danger" : "default"}
+                variant={dailySubPane === "net_flow" ? "flat" : "bordered"}
+                className="px-2.5 text-xs font-semibold"
+                onPress={() => onChangeDailySubPane("net_flow")}
+              >
+                副图: 官方净申赎(亿)
+              </Button>
+            </ButtonGroup>
+          )}
+
+          {klineLoading && <Spinner size="sm" />}
+
+          {selectedGroup !== "ALL" && (
+            <Button
+              size="sm"
+              variant="light"
+              color="primary"
+              className="h-7 px-2 text-xs"
+              onPress={() => onSelectGroup("ALL")}
+            >
+              清除分组 ({selectedGroup})
+            </Button>
+          )}
+
+          <span className="hidden 2xl:inline text-xs text-default-400">
+            {period === "intraday" ? (
+              <>
+                {sampleDate ? `${sampleDate} · ` : ""}
+                上窗格: 价格+黄线VWAP · 下窗格: 红绿量柱+橙虚线10日基线
+              </>
+            ) : (
+              <>
+                前复权 · <span className="text-amber-500">MA5</span> /{" "}
+                <span className="text-blue-500">MA10</span> /{" "}
+                <span className="text-purple-500">MA20</span> /{" "}
+                <span className="text-teal-500">MA60</span>
+              </>
             )}
-          </h2>
-          <span className="text-xs text-default-400">
-            {sampleDate ? `分时日期 ${sampleDate} · ` : ""}
-            红柱=≥3x爆量 · 橙虚线=10日同时段基线 · 灰点线=昨收
           </span>
         </div>
 
@@ -198,7 +273,7 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
               startContent={<LayoutGrid className="h-3.5 w-3.5" />}
               onPress={() => changeView("grid")}
             >
-              分时墙
+              图表墙
             </Button>
             <Button
               color={viewMode === "table" ? "primary" : "default"}
@@ -218,6 +293,8 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
             const mainYi = (q.main_net_inflow || 0) / 1e8;
+            const kBars = klineMap[q.code]?.bars;
+            const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
             let borderCls = "border-default-200/80 hover:border-default-400";
             if (q.signal_level === "STRONG") {
@@ -235,7 +312,7 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
                 className={`border bg-content1/95 transition-all ${borderCls}`}
                 shadow="sm"
               >
-                <CardHeader className="flex items-start justify-between gap-2 px-3.5 pb-1.5 pt-3">
+                <CardHeader className="flex items-start justify-between gap-2 px-3.5 pb-1 pt-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="font-mono text-sm font-bold">{q.code}</span>
@@ -249,7 +326,7 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {renderSignalBadge(q)}
-                    <Tooltip content="放大查看高清分时与逐分钟量比">
+                    <Tooltip content="放大查看多周期高清 K 线与滚轮缩放">
                       <Button
                         isIconOnly
                         size="sm"
@@ -281,15 +358,39 @@ export const EtfGridWall: React.FC<EtfGridWallProps> = ({
                     </div>
                   </div>
 
-                  {/* Embedded Real-time ECharts */}
+                  {/* K线模式下展示实时 MA 数值条；分时模式下展示 VWAP 均价提示 */}
+                  {period !== "intraday" && lastK ? (
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] tabular-nums">
+                      <span className="text-amber-500">MA5:{lastK.ma5?.toFixed(3) ?? "--"}</span>
+                      <span className="text-blue-500">MA10:{lastK.ma10?.toFixed(3) ?? "--"}</span>
+                      <span className="text-purple-500">MA20:{lastK.ma20?.toFixed(3) ?? "--"}</span>
+                      <span className="text-teal-500">MA60:{lastK.ma60?.toFixed(3) ?? "--"}</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between text-[10px] text-default-400 tabular-nums">
+                      <span>
+                        均价(VWAP):{" "}
+                        <b className="text-amber-500">
+                          {intradayMap[q.code]?.bars?.slice(-1)[0]?.vwap?.toFixed(3) ||
+                            q.price.toFixed(3)}
+                        </b>
+                      </span>
+                      <span>昨收: {q.pre_close.toFixed(3)}</span>
+                    </div>
+                  )}
+
+                  {/* 双窗格独立主副图 */}
                   <div
                     className="cursor-pointer"
                     onClick={() => onOpenDetail(q.code)}
-                    title="点击放大查看分时详情"
+                    title="点击放大查看详情与缩放"
                   >
                     <IntradayMiniChart
                       quote={q}
-                      seriesData={intradayMap[q.code]}
+                      period={period}
+                      intradayData={intradayMap[q.code]}
+                      klineData={klineMap[q.code]}
+                      dailySubPane={dailySubPane}
                       isDark={isDark}
                     />
                   </div>

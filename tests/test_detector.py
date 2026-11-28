@@ -144,3 +144,14 @@ def test_share_delta_recalculation(tmp_path):
     # +160000 万份 * 4.1 / 10000 = +65.6 亿
     assert rows[0]["share_change_wan"] == 160000.0
     assert rows[0]["est_net_flow_yi"] == 65.6
+
+
+def test_kline_ma_computation():
+    from app.fetchers.klines import compute_ma_series
+
+    bars = [{"close": float(i)} for i in range(1, 11)]
+    compute_ma_series(bars, windows=(5, 10))
+    assert bars[3]["ma5"] is None
+    assert bars[4]["ma5"] == 3.0  # (1+2+3+4+5)/5
+    assert bars[9]["ma5"] == 8.0  # (6+7+8+9+10)/5
+    assert bars[9]["ma10"] == 5.5

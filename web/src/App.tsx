@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import { addToast, Tab, Tabs } from "@heroui/react";
 import { Activity, BarChart3, Bell, Settings } from "lucide-react";
 import { sentinelApi } from "./lib/api";
-import type { IntradaySeries, LiveResponse, RealtimeQuote } from "./types/api";
+import type {
+  ChartPeriod,
+  DailySubPane,
+  IntradaySeries,
+  KlineSeries,
+  LiveResponse,
+  RealtimeQuote,
+} from "./types/api";
 import { TopNavbar } from "./components/TopNavbar";
 import { ResonanceStrip } from "./components/ResonanceStrip";
 import { EtfGridWall } from "./components/EtfGridWall";
@@ -18,8 +25,20 @@ export const App: React.FC = () => {
     return saved ? saved === "dark" : true;
   });
 
+  const [period, setPeriod] = useState<ChartPeriod>(
+    () => (localStorage.getItem("etf_chart_period") as ChartPeriod) || "intraday"
+  );
+  const [dailySubPane, setDailySubPane] = useState<DailySubPane>(
+    () => (localStorage.getItem("etf_daily_subpane") as DailySubPane) || "volume"
+  );
+
   const [live, setLive] = useState<LiveResponse | null>(null);
   const [intradayMap, setIntradayMap] = useState<Record<string, IntradaySeries>>({});
+  const [klineByPeriod, setKlineByPeriod] = useState<
+    Record<string, Record<string, KlineSeries>>
+  >({});
+  const [klineLoading, setKlineLoading] = useState<boolean>(false);
+
   const [selectedGroup, setSelectedGroup] = useState<string>("ALL");
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -34,37 +53,62 @@ export const App: React.FC = () => {
     localStorage.setItem("etf_theme", isDark ? "dark" : "light");
   }, [isDark]);
 
-  const fetchLiveAll = useCallback(async (forceRefresh = false) => {
-    if (forceRefresh) setLoading(true);
-    try {
-      const [liveRes, batchRes] = await Promise.all([
-        sentinelApi.getLive(forceRefresh),
-        sentinelApi.getIntradayBatch(),
-      ]);
-      setLive(liveRes);
-      setIntradayMap(batchRes.items || {});
-    } catch (e: unknown) {
-      if (forceRefresh) {
-        addToast({
-          title: "刷新实时行情失败",
-          description: e instanceof Error ? e.message : String(e),
-          color: "danger",
-        });
-      }
-    } finally {
-      if (forceRefresh) setLoading(false);
-    }
-  }, []);
+  const handleChangePeriod = (p: ChartPeriod) => {
+    setPeriod(p);
+    localStorage.setItem("etf_chart_period", p);
+  };
 
-  useEffect(() => {
-    fetchLiveAll(false);
-    const timer = window.setInterval(() => {
-      if (activeTab === "live") {
-        fetchLiveAll(false);
+  const handleChangeDailySubPane = (s: DailySubPane) => {
+    setDailySubPane(s);
+    localStorage.setItem("etf_daily_subpane", s);
+  };
+
+  const fetchLiveAndSeries = useCallback(
+    async (forceRefresh = false, activePeriod: ChartPeriod = period) => {
+      if (forceRefresh) setLoading(true);
+      try {
+        if (activePeriod === "intraday") {
+          const [liveRes, batchRes] = await Promise.all([
+            sentinelApi.getLive(forceRefresh),
+            sentinelApi.getIntradayBatch(),
+          ]);
+          setLive(liveRes);
+          setIntradayMap(batchRes.items || {});
+        } else {
+          setKlineLoading((prev) => prev || !klineByPeriod[activePeriod]);
+          const [liveRes, kRes] = await Promise.all([
+            sentinelApi.getLive(forceRefresh),
+            sentinelApi.getKlinesBatch(activePeriod, 160),
+          ]);
+          setLive(liveRes);
+          setKlineByPeriod((prev) => ({ ...prev, [activePeriod]: kRes.items || {} }));
+        }
+      } catch (e: unknown) {
+        if (forceRefresh) {
+          addToast({
+            title: "刷新行情数据失败",
+            description: e instanceof Error ? e.message : String(e),
+            color: "danger",
+          });
+        }
+      } finally {
+        setKlineLoading(false);
+        if (forceRefresh) setLoading(false);
       }
-    }, 8000);
+    },
+    [period, klineByPeriod]
+  );
+
+  // 切换周期或回到实时页时立即拉取对应周期数据
+  useEffect(() => {
+    if (activeTab !== "live") return;
+    fetchLiveAndSeries(false, period);
+    const intervalMs = period === "intraday" ? 8000 : period === "5m" || period === "15m" ? 15000 : 30000;
+    const timer = window.setInterval(() => {
+      fetchLiveAndSeries(false, period);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [activeTab, fetchLiveAll]);
+  }, [activeTab, period]);
 
   const handleToggleMute = async () => {
     try {
@@ -74,7 +118,7 @@ export const App: React.FC = () => {
         title: res.muted ? "已开启盘中静音 30 分钟" : "已恢复盘中飞书推送",
         color: res.muted ? "warning" : "success",
       });
-      fetchLiveAll(false);
+      fetchLiveAndSeries(false, period);
     } catch (e: unknown) {
       addToast({
         title: "操作失败",
@@ -84,6 +128,7 @@ export const App: React.FC = () => {
     }
   };
 
+  const currentKlineMap = period !== "intraday" ? klineByPeriod[period] || {} : {};
   const detailQuote: RealtimeQuote | null =
     (detailCode && live?.quotes?.find((q) => q.code === detailCode)) || null;
 
@@ -101,7 +146,7 @@ export const App: React.FC = () => {
         loading={loading}
         onToggleTheme={() => setIsDark((d) => !d)}
         onToggleMute={handleToggleMute}
-        onRefresh={() => fetchLiveAll(true)}
+        onRefresh={() => fetchLiveAndSeries(true, period)}
       />
 
       <main className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
@@ -122,7 +167,7 @@ export const App: React.FC = () => {
             title={
               <div className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
-                <span>盘中实时分时墙</span>
+                <span>多周期行情与共振墙</span>
               </div>
             }
           >
@@ -134,7 +179,13 @@ export const App: React.FC = () => {
               />
               <EtfGridWall
                 quotes={live?.quotes || []}
+                period={period}
+                onChangePeriod={handleChangePeriod}
+                dailySubPane={dailySubPane}
+                onChangeDailySubPane={handleChangeDailySubPane}
+                klineLoading={klineLoading}
                 intradayMap={intradayMap}
+                klineMap={currentKlineMap}
                 selectedGroup={selectedGroup}
                 onSelectGroup={setSelectedGroup}
                 onOpenDetail={(code) => setDetailCode(code)}
@@ -181,7 +232,7 @@ export const App: React.FC = () => {
             }
           >
             <div className="mt-3">
-              <SettingsPanel onConfigSaved={() => fetchLiveAll(true)} />
+              <SettingsPanel onConfigSaved={() => fetchLiveAndSeries(true, period)} />
             </div>
           </Tab>
         </Tabs>
@@ -190,7 +241,10 @@ export const App: React.FC = () => {
       <ChartDetailModal
         isOpen={Boolean(detailCode)}
         quote={detailQuote}
-        seriesData={detailCode ? intradayMap[detailCode] : undefined}
+        initialPeriod={period}
+        initialSubPane={dailySubPane}
+        intradayData={detailCode ? intradayMap[detailCode] : undefined}
+        cachedKline={detailCode && period !== "intraday" ? currentKlineMap[detailCode] : undefined}
         isDark={isDark}
         onClose={() => setDetailCode(null)}
       />

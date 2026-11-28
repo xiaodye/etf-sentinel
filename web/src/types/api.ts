@@ -67,12 +67,17 @@ export interface LiveResponse {
   quotes: RealtimeQuote[];
 }
 
+export type ChartPeriod = "intraday" | "5m" | "15m" | "60m" | "1d" | "1w";
+export type DailySubPane = "volume" | "net_flow";
+
 export interface IntradayBar {
   hhmm: string;
   price: number;
+  vwap: number;
   amount_wan: number;
   baseline_wan: number;
   vol_ratio: number;
+  dir?: number;
 }
 
 export interface IntradaySeries {
@@ -84,6 +89,34 @@ export interface IntradaySeries {
 
 export interface IntradayBatchResponse {
   items: Record<string, IntradaySeries>;
+}
+
+export interface KlineBar {
+  time: string;
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  volume_lots: number;
+  amount_wan: number;
+  amount_yi: number;
+  pct_chg: number;
+  ma5: number | null;
+  ma10: number | null;
+  ma20: number | null;
+  ma60: number | null;
+  net_flow_yi: number | null;
+}
+
+export interface KlineSeries {
+  code: string;
+  period: Exclude<ChartPeriod, "intraday">;
+  bars: KlineBar[];
+}
+
+export interface KlineBatchResponse {
+  period: Exclude<ChartPeriod, "intraday">;
+  items: Record<string, KlineSeries>;
 }
 
 export interface DailyShareAgg {

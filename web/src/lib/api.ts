@@ -1,7 +1,10 @@
 import type {
   AlertItem,
   AppConfigResponse,
+  ChartPeriod,
   IntradayBatchResponse,
+  KlineBatchResponse,
+  KlineSeries,
   LiveResponse,
   SharesHistoryResponse,
   WatchlistConfigItem,
@@ -23,6 +26,10 @@ export const sentinelApi = {
   getLive: (refresh = false) =>
     request<LiveResponse>(`/api/live${refresh ? "?refresh=true" : ""}`),
   getIntradayBatch: () => request<IntradayBatchResponse>("/api/intraday-batch"),
+  getKlinesBatch: (period: Exclude<ChartPeriod, "intraday">, limit = 160) =>
+    request<KlineBatchResponse>(`/api/klines-batch?period=${period}&limit=${limit}`),
+  getSingleKline: (code: string, period: Exclude<ChartPeriod, "intraday">, limit = 180) =>
+    request<KlineSeries>(`/api/klines/${code}?period=${period}&limit=${limit}`),
   getSharesHistory: (days = 35) =>
     request<SharesHistoryResponse>(`/api/shares/history?days=${days}`),
   syncShares: (backfillDays = 5) =>

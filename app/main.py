@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.calendar_cn import latest_completed_trading_day, market_status_label, now_cn
 from app.config import BENCHMARK_INDICES, settings
 from app.db import db
+from app.fetchers.klines import PERIOD_TO_KLT, fetch_klines_batch, fetch_single_kline_series
 from app.fetchers.shares import sync_official_shares
 from app.models import WatchlistItem
 from app.scheduler import SentinelService
@@ -145,9 +146,11 @@ def _build_intraday_series(code: str, trade_date: str | None = None) -> dict[str
     if td == today_str and acc and acc.get("close", 0) > 0:
         live_hhmm = acc["hhmm"]
         live_amt = max(0.0, float(acc.get("last_amount", 0.0)) - float(acc.get("start_amount", 0.0)))
+        live_vol = max(0.0, float(acc.get("last_volume", 0.0)) - float(acc.get("start_volume", 0.0)))
         live_row = {
             "hhmm": live_hhmm,
             "close_price": float(acc["close"]),
+            "volume": live_vol,
             "amount": live_amt,
         }
         if bars and bars[-1]["hhmm"] == live_hhmm:
@@ -161,18 +164,34 @@ def _build_intraday_series(code: str, trade_date: str | None = None) -> dict[str
     pre_close = float(q.pre_close) if (q and q.pre_close > 0) else (float(bars[0]["close_price"]) if bars else 0.0)
 
     series = []
+    cum_amt = 0.0
+    cum_vol = 0.0
+    prev_p = pre_close
     for b in bars:
         hhmm = b["hhmm"]
-        amt_wan = round(float(b["amount"] or 0.0) / 10000.0, 2)
+        price = float(b["close_price"] or 0.0)
+        amt_yuan = float(b.get("amount") or 0.0)
+        vol_shares = float(b.get("volume") or 0.0)
+        if amt_yuan > 0 and vol_shares > 0:
+            cum_amt += amt_yuan
+            cum_vol += vol_shares
+        vwap = round(cum_amt / cum_vol, 4) if cum_vol > 0 else round(price, 4)
+
+        amt_wan = round(amt_yuan / 10000.0, 2)
         base_wan = round(float(baseline_map.get(hhmm, 0.0)) / 10000.0, 2)
         ratio = round(amt_wan / base_wan, 2) if base_wan > 1 else 0.0
+        bar_dir = 1 if price >= prev_p else -1
+        if price > 0:
+            prev_p = price
         series.append(
             {
                 "hhmm": hhmm,
-                "price": b["close_price"],
+                "price": price,
+                "vwap": vwap,
                 "amount_wan": amt_wan,
                 "baseline_wan": base_wan,
                 "vol_ratio": ratio,
+                "dir": bar_dir,
             }
         )
     return {"code": code, "trade_date": td, "pre_close": pre_close, "bars": series}
@@ -185,10 +204,45 @@ async def get_intraday_chart(code: str, trade_date: str | None = None) -> dict[s
 
 @app.get("/api/intraday-batch")
 async def get_intraday_batch(trade_date: str | None = None) -> dict[str, Any]:
-    """一次请求返回所有启用 ETF 的分时走势与基线数据，供网格墙实时同屏渲染"""
+    """一次请求返回所有启用 ETF 的分时走势（含 VWAP 均价线）与基线数据"""
     wl = [w for w in service.get_watchlist_models() if w.enabled]
     items = {w.code: _build_intraday_series(w.code, trade_date) for w in wl}
     return {"items": items}
+
+
+@app.get("/api/klines-batch")
+async def get_klines_batch_api(period: str = "1d", limit: int = 160) -> dict[str, Any]:
+    if period not in PERIOD_TO_KLT:
+        raise HTTPException(status_code=400, detail=f"不支持的 K 线周期: {period}")
+    lim = min(260, max(60, limit))
+    wl = service.get_watchlist_models()
+    items = await fetch_klines_batch(db, wl, period=period, limit=lim)
+    return {"period": period, "items": items}
+
+
+@app.get("/api/klines/{code}")
+async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) -> dict[str, Any]:
+    if period not in PERIOD_TO_KLT:
+        raise HTTPException(status_code=400, detail=f"不支持的 K 线周期: {period}")
+    wl_map = {w.code: w for w in service.get_watchlist_models()}
+    item = wl_map.get(code)
+    if not item:
+        exchange = "SH" if code.startswith(("5", "6")) else "SZ"
+        item = WatchlistItem(code=code, name=code, exchange=exchange)  # type: ignore[arg-type]
+
+    flow_map: dict[str, float] = {}
+    if period == "1d":
+        for row in db.get_daily_shares_history(days=max(limit, 90)):
+            if row["code"] == code:
+                flow_map[row["trade_date"]] = float(row.get("est_net_flow_yi") or 0.0)
+
+    import httpx
+
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        bars = await fetch_single_kline_series(
+            client, item, period=period, limit=min(300, max(60, limit)), share_flow_map=flow_map
+        )
+    return {"code": code, "period": period, "bars": bars}
 
 
 @app.get("/api/shares/history")
