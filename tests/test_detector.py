@@ -155,3 +155,67 @@ def test_kline_ma_computation():
     assert bars[4]["ma5"] == 3.0  # (1+2+3+4+5)/5
     assert bars[9]["ma5"] == 8.0  # (6+7+8+9+10)/5
     assert bars[9]["ma10"] == 5.5
+
+
+def test_parse_tencent_qfqday_with_prec_and_dividend_row():
+    from app.fetchers.klines import _parse_tencent_kline_rows, compute_ma_series
+
+    rows = [
+        ["2026-11-26", "4.000", "4.040", "4.060", "3.990", "1000000.0", {"fh": "0.05"}],
+        ["2026-11-27", "4.040", "4.121", "4.140", "4.030", "2000000.0"],
+        ["2026-11-30", "4.121", "4.162", "4.180", "4.100", "1500000.0"],
+        ["2026-12-01", "4.160", "4.200", "4.220", "4.150", "1800000.0"],
+        ["2026-12-02", "4.200", "4.240", "4.250", "4.190", "1600000.0"],
+    ]
+    bars = _parse_tencent_kline_rows(rows, prec=4.000)
+    assert len(bars) == 5
+    assert bars[0]["time"] == "2026-11-26"
+    assert bars[0]["pct_chg"] == 1.0  # (4.040 - 4.000) / 4.000 * 100
+    assert bars[1]["pct_chg"] == 2.0  # round((4.121 - 4.040) / 4.040 * 100, 2)
+    assert bars[0]["amount_wan"] > 0
+    assert bars[0]["amount_yi"] > 0
+    compute_ma_series(bars)
+    assert bars[3]["ma5"] is None
+    assert bars[4]["ma5"] is not None
+
+
+def test_parse_tencent_m5_and_sina_kline_rows():
+    from app.fetchers.klines import _parse_sina_kline_rows, _parse_tencent_kline_rows
+
+    m5_rows = [
+        ["202612011440", "4.150", "4.160", "4.165", "4.148", "100000.0", {}, "2.5"],
+        ["202612011445", "4.160", "4.180", "4.185", "4.158", "120000.0", {}, "3.0"],
+    ]
+    m5_bars = _parse_tencent_kline_rows(m5_rows, prec=None)
+    assert len(m5_bars) == 2
+    assert m5_bars[0]["time"] == "2026-12-01 14:40"
+    assert m5_bars[1]["time"] == "2026-12-01 14:45"
+    assert m5_bars[0]["pct_chg"] == 0.24  # (4.160 - 4.150) / 4.150 * 100
+    assert m5_bars[1]["pct_chg"] == 0.48  # (4.180 - 4.160) / 4.160 * 100
+
+    sina_rows = [
+        {
+            "day": "2026-12-01 14:40:00",
+            "open": "4.155",
+            "high": "4.160",
+            "low": "4.150",
+            "close": "4.158",
+            "volume": "13897700",
+            "amount": "57720307.58",
+        },
+        {
+            "day": "2026-12-01 14:45:00",
+            "open": "4.158",
+            "high": "4.170",
+            "low": "4.155",
+            "close": "4.168",
+            "volume": "12672700",
+            "amount": "52639719.66",
+        },
+    ]
+    sina_bars = _parse_sina_kline_rows(sina_rows)
+    assert len(sina_bars) == 2
+    assert sina_bars[0]["time"] == "2026-12-01 14:40"
+    assert sina_bars[0]["volume_lots"] == 138977.0
+    assert sina_bars[0]["amount_wan"] == 5772.0
+    assert sina_bars[1]["pct_chg"] == 0.24
