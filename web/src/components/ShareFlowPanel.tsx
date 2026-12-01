@@ -6,7 +6,6 @@ import {
   Card,
   CardBody,
   CardHeader,
-  Chip,
   Spinner,
   Table,
   TableBody,
@@ -15,7 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from "@heroui/react";
-import { DatabaseBackup, FileBarChart2, RefreshCw, Send } from "lucide-react";
+import { DatabaseBackup, RefreshCw, Send } from "lucide-react";
 import { sentinelApi } from "../lib/api";
 import type { SharesHistoryResponse } from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
@@ -23,6 +22,9 @@ import { ashareTextClass, fmtSigned } from "../lib/format";
 interface ShareFlowPanelProps {
   isDark: boolean;
 }
+
+const MONO_FONT =
+  '"JetBrains Mono", "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace';
 
 export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
   const [data, setData] = useState<SharesHistoryResponse | null>(null);
@@ -71,41 +73,55 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
     const inst = chartInstRef.current;
     if (!inst || !data) return;
     const daily = data.daily || [];
-    const labelColor = isDark ? "#94a3b8" : "#64748b";
-    const splitColor = isDark ? "rgba(148,163,184,0.12)" : "rgba(100,116,139,0.15)";
+
+    const upColor = isDark ? "#e5484d" : "#dc2626";
+    const downColor = isDark ? "#4cc38a" : "#16a34a";
+    const cumColor = isDark ? "#ededed" : "#171717";
+    const idxColor = isDark ? "#e5a93c" : "#d97706";
+    const labelColor = isDark ? "#85858b" : "#737373";
+    const splitColor = isDark
+      ? "rgba(237, 237, 237, 0.07)"
+      : "rgba(23, 23, 23, 0.08)";
+    const tooltipBg = isDark ? "#19191b" : "#ffffff";
+    const tooltipBorder = isDark
+      ? "rgba(237, 237, 237, 0.14)"
+      : "rgba(23, 23, 23, 0.12)";
+    const tooltipText = isDark ? "#ededed" : "#171717";
 
     inst.setOption({
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
-        backgroundColor: isDark ? "rgba(15,23,42,0.95)" : "rgba(255,255,255,0.96)",
-        borderColor: isDark ? "#334155" : "#e2e8f0",
-        textStyle: { color: isDark ? "#f1f5f9" : "#0f172a", fontSize: 12 },
+        backgroundColor: tooltipBg,
+        borderColor: tooltipBorder,
+        textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
       },
       legend: {
         data: ["每日官方净申赎(亿)", "区间累计净流(亿)", "沪深300指数"],
-        textStyle: { color: labelColor },
+        textStyle: { color: labelColor, fontSize: 12 },
         top: 4,
       },
-      grid: { left: 58, right: 64, top: 42, bottom: 32 },
+      grid: { left: 56, right: 64, top: 44, bottom: 32 },
       xAxis: {
         type: "category",
         data: daily.map((d) => d.trade_date),
-        axisLabel: { color: labelColor, fontSize: 11 },
+        axisLabel: { color: labelColor, fontSize: 11, fontFamily: MONO_FONT },
         axisLine: { lineStyle: { color: splitColor } },
       },
       yAxis: [
         {
           type: "value",
           name: "亿元",
-          axisLabel: { color: labelColor },
+          nameTextStyle: { color: labelColor, fontSize: 11 },
+          axisLabel: { color: labelColor, fontSize: 11, fontFamily: MONO_FONT },
           splitLine: { lineStyle: { color: splitColor } },
         },
         {
           type: "value",
           name: "沪深300",
+          nameTextStyle: { color: labelColor, fontSize: 11 },
           scale: true,
-          axisLabel: { color: labelColor },
+          axisLabel: { color: labelColor, fontSize: 11, fontFamily: MONO_FONT },
           splitLine: { show: false },
         },
       ],
@@ -117,8 +133,8 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
           data: daily.map((d) => ({
             value: d.total_net_flow_yi,
             itemStyle: {
-              color: d.total_net_flow_yi >= 0 ? "#ef4444" : "#10b981",
-              borderRadius: d.total_net_flow_yi >= 0 ? [4, 4, 0, 0] : [0, 0, 4, 4],
+              color: d.total_net_flow_yi >= 0 ? upColor : downColor,
+              borderRadius: d.total_net_flow_yi >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
             },
           })),
         },
@@ -127,7 +143,7 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
           type: "line",
           smooth: true,
           symbol: "none",
-          lineStyle: { color: "#3b82f6", width: 2.2 },
+          lineStyle: { color: cumColor, width: 2 },
           data: daily.map((d) => d.cumulative_flow_yi),
         },
         {
@@ -136,7 +152,7 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
           yAxisIndex: 1,
           smooth: true,
           symbol: "none",
-          lineStyle: { color: "#f59e0b", width: 2, type: "dashed" },
+          lineStyle: { color: idxColor, width: 1.8, type: "dashed" },
           data: daily.map((d) => d.hs300_close),
         },
       ],
@@ -171,7 +187,10 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
       if (res.pushed) {
         addToast({
           title: "飞书复盘卡片已发送",
-          description: kind === "close" ? "15:10 收盘快报已送达单聊" : "08:45 官方份额实锤卡片已送达单聊",
+          description:
+            kind === "close"
+              ? "15:10 收盘快报已送达单聊"
+              : "08:45 官方份额实锤卡片已送达单聊",
           color: "success",
         });
       } else {
@@ -203,66 +222,83 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
   return (
     <div className="space-y-4">
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardBody className="p-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardBody className="gap-1 p-4">
             <span className="text-xs text-default-400">最新交易所披露日</span>
-            <span className="mt-1 font-mono text-2xl font-bold">{data?.latest_date || "--"}</span>
+            <span className="font-mono text-2xl font-medium text-foreground">
+              {data?.latest_date || "--"}
+            </span>
+            <span className="text-xs text-default-400">上交所 / 深交所官方对齐</span>
           </CardBody>
         </Card>
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardBody className="p-4 tabular-nums">
-            <span className="text-xs text-default-400">最新单日估算净申赎</span>
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardBody className="gap-1 p-4 tabular-nums">
+            <span className="text-xs text-default-400">单日估算净申赎</span>
             <span
-              className={`mt-1 text-2xl font-extrabold ${ashareTextClass(latest?.total_net_flow_yi)}`}
+              className={`font-mono text-2xl font-medium ${ashareTextClass(
+                latest?.total_net_flow_yi
+              )}`}
             >
               {latest ? fmtSigned(latest.total_net_flow_yi, 2, " 亿") : "--"}
             </span>
+            <span className="text-xs text-default-400">核心池 11 只官方披露合计</span>
           </CardBody>
         </Card>
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardBody className="p-4 tabular-nums">
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardBody className="gap-1 p-4 tabular-nums">
             <span className="text-xs text-default-400">近 5 个交易日累计</span>
-            <span className={`mt-1 text-2xl font-extrabold ${ashareTextClass(sum5)}`}>
+            <span className={`font-mono text-2xl font-medium ${ashareTextClass(sum5)}`}>
               {fmtSigned(sum5, 2, " 亿")}
             </span>
+            <span className="text-xs text-default-400">周度资金净流向</span>
           </CardBody>
         </Card>
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardBody className="p-4 tabular-nums">
-            <span className="text-xs text-default-400">近 {daily.length} 个交易日累计</span>
-            <span className={`mt-1 text-2xl font-extrabold ${ashareTextClass(sumAll)}`}>
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardBody className="gap-1 p-4 tabular-nums">
+            <span className="text-xs text-default-400">近 {daily.length} 日区间累计</span>
+            <span className={`font-mono text-2xl font-medium ${ashareTextClass(sumAll)}`}>
               {fmtSigned(sumAll, 2, " 亿")}
             </span>
+            <span className="text-xs text-default-400">区间增量统计</span>
           </CardBody>
         </Card>
       </div>
 
       {/* Main Chart Card */}
-      <Card className="border border-default-200/80" shadow="sm">
-        <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-divider px-4 py-3">
+      <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-divider px-6 py-4">
           <div className="flex items-center gap-2">
-            <FileBarChart2 className="h-4 w-4 text-primary" />
-            <span className="text-sm font-bold">
-              近 30 日官方净申赎金额（亿元）与沪深300指数叠加复盘
+            <span className="text-sm font-medium text-foreground">
+              近 30 日官方净申赎金额（亿元）与沪深300指数叠加
             </span>
-            {loading && <Spinner size="sm" />}
+            {loading && <Spinner size="sm" color="default" />}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="bordered"
+              className="h-8 rounded-lg border-divider text-xs"
               isLoading={syncing}
-              startContent={!syncing ? <DatabaseBackup className="h-3.5 w-3.5" /> : undefined}
+              startContent={
+                !syncing ? (
+                  <DatabaseBackup className="h-4 w-4 stroke-[1.5] text-default-500" />
+                ) : undefined
+              }
               onPress={handleSync}
             >
               同步交易所官方份额
             </Button>
             <Button
               size="sm"
-              variant="flat"
+              variant="bordered"
+              className="h-8 rounded-lg border-divider text-xs"
               isLoading={pushingKind === "close"}
-              startContent={pushingKind !== "close" ? <Send className="h-3.5 w-3.5" /> : undefined}
+              startContent={
+                pushingKind !== "close" ? (
+                  <Send className="h-4 w-4 stroke-[1.5] text-default-500" />
+                ) : undefined
+              }
               onPress={() => handleTriggerReport("close")}
             >
               试发 15:10 快报
@@ -270,10 +306,11 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
             <Button
               size="sm"
               color="primary"
-              variant="shadow"
+              variant="solid"
+              className="h-8 rounded-lg text-xs font-medium shadow-none"
               isLoading={pushingKind === "preopen"}
               startContent={
-                pushingKind !== "preopen" ? <RefreshCw className="h-3.5 w-3.5" /> : undefined
+                pushingKind !== "preopen" ? <RefreshCw className="h-4 w-4 stroke-[1.5]" /> : undefined
               }
               onPress={() => handleTriggerReport("preopen")}
             >
@@ -282,25 +319,25 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
           </div>
         </CardHeader>
         <CardBody className="p-2">
-          <div ref={chartElRef} className="h-[390px] w-full" />
+          <div ref={chartElRef} className="h-[384px] w-full" />
         </CardBody>
       </Card>
 
       {/* Breakdown Table */}
-      <Card className="border border-default-200/80" shadow="sm">
-        <CardHeader className="flex items-center justify-between border-b border-divider px-4 py-3">
-          <span className="text-sm font-bold">
+      <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+        <CardHeader className="flex items-center justify-between border-b border-divider px-6 py-4">
+          <span className="text-sm font-medium text-foreground">
             最新披露日 ({data?.latest_date || "--"}) 各宽基官方份额增减明细
           </span>
-          <span className="text-xs text-default-400">数据源：上交所 JSON / 深交所官方全量表</span>
+          <span className="text-xs text-default-400">上交所 JSON / 深交所官方全量表</span>
         </CardHeader>
-        <CardBody className="p-0 overflow-x-auto">
+        <CardBody className="overflow-x-auto p-0">
           <Table
             aria-label="官方份额明细"
             removeWrapper
             classNames={{
-              th: "bg-default-100/70 text-default-500 text-xs",
-              td: "py-2.5 text-xs tabular-nums",
+              th: "bg-content2/60 text-default-400 text-xs font-medium",
+              td: "py-3 text-xs tabular-nums",
             }}
           >
             <TableHeader>
@@ -318,27 +355,25 @@ export const ShareFlowPanel: React.FC<ShareFlowPanelProps> = ({ isDark }) => {
               {(r) => (
                 <TableRow key={r.code}>
                   <TableCell>
-                    <span className="font-mono font-bold">{r.code}</span>{" "}
+                    <span className="font-mono font-medium text-foreground">{r.code}</span>{" "}
                     <span className="text-default-500">{r.name}</span>
                   </TableCell>
-                  <TableCell>{r.exchange}</TableCell>
-                  <TableCell>
-                    <Chip size="sm" variant="flat" className="h-5 text-[10px]">
-                      {r.index_group}
-                    </Chip>
+                  <TableCell className="font-mono text-default-400">{r.exchange}</TableCell>
+                  <TableCell className="font-mono text-default-400">{r.index_group}</TableCell>
+                  <TableCell className="font-mono">
+                    {(r.total_shares_wan / 10000).toFixed(2)}
                   </TableCell>
-                  <TableCell>{(r.total_shares_wan / 10000).toFixed(2)}</TableCell>
-                  <TableCell className={ashareTextClass(r.share_change_wan)}>
+                  <TableCell className={`font-mono ${ashareTextClass(r.share_change_wan)}`}>
                     {fmtSigned(r.share_change_wan, 0)}
                   </TableCell>
-                  <TableCell className={`font-bold ${ashareTextClass(r.est_net_flow_yi)}`}>
+                  <TableCell className={`font-mono font-medium ${ashareTextClass(r.est_net_flow_yi)}`}>
                     {fmtSigned(r.est_net_flow_yi, 2)}
                   </TableCell>
-                  <TableCell>{Number(r.turnover_yi || 0).toFixed(2)}</TableCell>
-                  <TableCell className={ashareTextClass(r.pct_chg)}>
+                  <TableCell className="font-mono">{Number(r.turnover_yi || 0).toFixed(2)}</TableCell>
+                  <TableCell className={`font-mono ${ashareTextClass(r.pct_chg)}`}>
                     {fmtSigned(r.pct_chg, 2, "%")}
                   </TableCell>
-                  <TableCell className="text-default-400">{r.source}</TableCell>
+                  <TableCell className="font-mono text-default-400">{r.source}</TableCell>
                 </TableRow>
               )}
             </TableBody>

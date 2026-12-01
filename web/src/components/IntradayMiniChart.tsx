@@ -19,15 +19,8 @@ interface IntradayMiniChartProps {
   isDark: boolean;
 }
 
-const UP_COLOR = "#ef4444";
-const DOWN_COLOR = "#10b981";
-const VWAP_COLOR = "#f59e0b";
-const MA_COLORS = {
-  ma5: "#f59e0b",
-  ma10: "#3b82f6",
-  ma20: "#a855f7",
-  ma60: "#14b8a6",
-};
+const MONO_FONT =
+  '"JetBrains Mono", "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace';
 
 export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
   quote,
@@ -63,11 +56,25 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
     const chart = chartRef.current;
     if (!chart) return;
 
-    const axisLabelColor = isDark ? "#94a3b8" : "#64748b";
-    const splitLineColor = isDark ? "rgba(148, 163, 184, 0.11)" : "rgba(100, 116, 139, 0.14)";
-    const tooltipBg = isDark ? "rgba(15, 23, 42, 0.95)" : "rgba(255, 255, 255, 0.97)";
-    const tooltipBorder = isDark ? "#334155" : "#e2e8f0";
-    const tooltipText = isDark ? "#f1f5f9" : "#0f172a";
+    const upColor = isDark ? "#e5484d" : "#dc2626";
+    const downColor = isDark ? "#4cc38a" : "#16a34a";
+    const vwapColor = isDark ? "#e5a93c" : "#d97706";
+    const maColors = {
+      ma5: vwapColor,
+      ma10: isDark ? "#a1a1a6" : "#525252",
+      ma20: isDark ? "#85858b" : "#737373",
+      ma60: isDark ? "#60a5fa" : "#2563eb",
+    };
+
+    const axisLabelColor = isDark ? "#85858b" : "#737373";
+    const splitLineColor = isDark
+      ? "rgba(237, 237, 237, 0.07)"
+      : "rgba(23, 23, 23, 0.08)";
+    const tooltipBg = isDark ? "#19191b" : "#ffffff";
+    const tooltipBorder = isDark
+      ? "rgba(237, 237, 237, 0.14)"
+      : "rgba(23, 23, 23, 0.12)";
+    const tooltipText = isDark ? "#ededed" : "#171717";
 
     // ==================== 1. 分时上下独立双窗格 ====================
     if (period === "intraday") {
@@ -80,9 +87,15 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
       const bases = bars.map((b) => b.baseline_wan);
 
       const isUp = Number(quote.pct_chg || 0) >= 0;
-      const lineColor = isUp ? UP_COLOR : DOWN_COLOR;
-      const areaTop = isUp ? "rgba(239, 68, 68, 0.22)" : "rgba(16, 185, 129, 0.22)";
-      const areaBot = isUp ? "rgba(239, 68, 68, 0.01)" : "rgba(16, 185, 129, 0.01)";
+      const lineColor = isUp ? upColor : downColor;
+      const areaTop = isUp
+        ? isDark
+          ? "rgba(229, 72, 77, 0.18)"
+          : "rgba(220, 38, 38, 0.14)"
+        : isDark
+        ? "rgba(76, 195, 138, 0.18)"
+        : "rgba(22, 163, 74, 0.14)";
+      const areaBot = "rgba(0, 0, 0, 0)";
 
       const allPriceVals = [...prices, ...vwaps].filter((v) => v > 0);
       let pMin = allPriceVals.length ? Math.min(...allPriceVals) : preClose;
@@ -106,38 +119,38 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             confine: true,
             backgroundColor: tooltipBg,
             borderColor: tooltipBorder,
-            textStyle: { color: tooltipText, fontSize: isLarge ? 12 : 11 },
+            textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
             formatter: (params: unknown) => {
               const arr = params as Array<{ dataIndex: number }>;
               if (!arr?.length) return "";
               const b = bars[arr[0].dataIndex];
               if (!b) return "";
               const pct = preClose > 0 ? ((b.price - preClose) / preClose) * 100 : 0;
-              const pctColor = pct >= 0 ? UP_COLOR : DOWN_COLOR;
+              const pctColor = pct >= 0 ? upColor : downColor;
               return `
-                <div style="font-weight:700;margin-bottom:3px">${b.hhmm}</div>
-                <div>现价：<b>${b.price.toFixed(3)}</b> (<span style="color:${pctColor};font-weight:600">${fmtSigned(pct, 2, "%")}</span>)</div>
-                <div>均价(VWAP)：<b style="color:${VWAP_COLOR}">${Number(b.vwap || b.price).toFixed(4)}</b></div>
-                <div>分钟成交：<b>${b.amount_wan.toFixed(0)} 万</b></div>
-                <div>10日基线：${b.baseline_wan.toFixed(0)} 万 ｜ 量比：<b>${b.vol_ratio.toFixed(2)}x</b></div>
+                <div style="font-weight:600;margin-bottom:4px">${b.hhmm}</div>
+                <div>现价：${b.price.toFixed(3)} (<span style="color:${pctColor}">${fmtSigned(pct, 2, "%")}</span>)</div>
+                <div>均价：<span style="color:${vwapColor}">${Number(b.vwap || b.price).toFixed(3)}</span></div>
+                <div>成交：${b.amount_wan.toFixed(0)} 万 · 基线 ${b.baseline_wan.toFixed(0)} 万</div>
+                <div>量比：${b.vol_ratio.toFixed(2)}x</div>
               `;
             },
           },
           legend: isLarge
             ? {
                 data: ["分时价格", "均价线(VWAP)", "分钟成交额(万)", "10日同时段基线(万)"],
-                textStyle: { color: axisLabelColor, fontSize: 11 },
+                textStyle: { color: axisLabelColor, fontSize: 12 },
                 top: 2,
               }
             : { show: false },
           grid: isLarge
             ? [
-                { left: 56, right: 56, top: 32, height: "55%" },
-                { left: 56, right: 56, top: "67%", height: "23%" },
+                { left: 56, right: 56, top: 32, height: "54%" },
+                { left: 56, right: 56, top: "66%", height: "24%" },
               ]
             : [
-                { left: 6, right: 44, top: 8, height: "55%" },
-                { left: 6, right: 44, top: "69%", height: "21%" },
+                { left: 8, right: 48, top: 8, height: "56%" },
+                { left: 8, right: 48, top: "70%", height: "20%" },
               ],
           xAxis: [
             {
@@ -158,6 +171,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               axisTick: { show: false },
               axisLabel: {
                 color: axisLabelColor,
+                fontFamily: MONO_FONT,
                 fontSize: isLarge ? 11 : 10,
                 interval: (_idx: number, val: string) =>
                   isLarge
@@ -176,6 +190,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               splitNumber: isLarge ? 4 : 3,
               axisLabel: {
                 color: axisLabelColor,
+                fontFamily: MONO_FONT,
                 fontSize: isLarge ? 11 : 10,
                 formatter: (v: number) => Number(v).toFixed(3),
               },
@@ -189,8 +204,10 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               axisLabel: {
                 show: isLarge,
                 color: axisLabelColor,
+                fontFamily: MONO_FONT,
                 fontSize: 10,
-                formatter: (v: number) => (v >= 10000 ? `${(v / 10000).toFixed(1)}亿` : `${v.toFixed(0)}`),
+                formatter: (v: number) =>
+                  v >= 10000 ? `${(v / 10000).toFixed(1)}亿` : `${v.toFixed(0)}`,
               },
               splitLine: { lineStyle: { color: splitLineColor, type: "dotted" } },
             },
@@ -202,7 +219,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               xAxisIndex: 0,
               yAxisIndex: 0,
               symbol: "none",
-              lineStyle: { color: lineColor, width: isLarge ? 1.9 : 1.5 },
+              lineStyle: { color: lineColor, width: isLarge ? 1.8 : 1.5 },
               areaStyle: {
                 color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
                   { offset: 0, color: areaTop },
@@ -218,9 +235,10 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
                         show: isLarge,
                         formatter: `昨收 ${preClose.toFixed(3)}`,
                         color: axisLabelColor,
+                        fontFamily: MONO_FONT,
                         fontSize: 10,
                       },
-                      lineStyle: { color: axisLabelColor, type: "dotted", width: 1, opacity: 0.75 },
+                      lineStyle: { color: axisLabelColor, type: "dotted", width: 1, opacity: 0.7 },
                       data: [{ yAxis: preClose }],
                     }
                   : undefined,
@@ -232,7 +250,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               xAxisIndex: 0,
               yAxisIndex: 0,
               symbol: "none",
-              lineStyle: { color: VWAP_COLOR, width: isLarge ? 1.5 : 1.2, opacity: 0.92 },
+              lineStyle: { color: vwapColor, width: isLarge ? 1.4 : 1.15, opacity: 0.9 },
               data: vwaps,
             },
             {
@@ -249,11 +267,15 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
                   value: v,
                   itemStyle: {
                     color: isSpike
-                      ? "#f43f5e"
+                      ? upColor
                       : upBar
-                      ? "rgba(239, 68, 68, 0.72)"
-                      : "rgba(16, 185, 129, 0.72)",
-                    borderColor: isSpike ? "#fbbf24" : undefined,
+                      ? isDark
+                        ? "rgba(229, 72, 77, 0.55)"
+                        : "rgba(220, 38, 38, 0.55)"
+                      : isDark
+                      ? "rgba(76, 195, 138, 0.55)"
+                      : "rgba(22, 163, 74, 0.55)",
+                    borderColor: isSpike ? vwapColor : undefined,
                     borderWidth: isSpike ? 0.8 : 0,
                   },
                 };
@@ -265,7 +287,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               xAxisIndex: 1,
               yAxisIndex: 1,
               symbol: "none",
-              lineStyle: { color: "#f59e0b", type: "dashed", width: 1.1, opacity: 0.85 },
+              lineStyle: { color: vwapColor, type: "dashed", width: 1.1, opacity: 0.8 },
               data: bases,
             },
           ],
@@ -281,7 +303,6 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
     const times = viewBars.map((b) =>
       period === "1d" || period === "1w" ? b.time.slice(5) : b.time.slice(5, 16)
     );
-    // ECharts candlestick 顺序: [open, close, lowest, highest]
     const ohlc = viewBars.map((b) => [b.open, b.close, b.low, b.high]);
     const ma5 = viewBars.map((b) => b.ma5);
     const ma10 = viewBars.map((b) => b.ma10);
@@ -302,7 +323,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             return {
               value: val,
               itemStyle: {
-                color: val >= 0 ? UP_COLOR : DOWN_COLOR,
+                color: val >= 0 ? upColor : downColor,
               },
             };
           }),
@@ -318,11 +339,78 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             return {
               value: period === "1d" || period === "1w" ? b.amount_yi : b.amount_wan,
               itemStyle: {
-                color: isUpBar ? "rgba(239, 68, 68, 0.78)" : "rgba(16, 185, 129, 0.78)",
+                color: isUpBar
+                  ? isDark
+                    ? "rgba(229, 72, 77, 0.72)"
+                    : "rgba(220, 38, 38, 0.72)"
+                  : isDark
+                  ? "rgba(76, 195, 138, 0.72)"
+                  : "rgba(22, 163, 74, 0.72)",
               },
             };
           }),
         };
+
+    const maSeries = isLarge
+      ? [
+          {
+            name: "MA5",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma5, width: 1.2 },
+            data: ma5,
+          },
+          {
+            name: "MA10",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma10, width: 1.2 },
+            data: ma10,
+          },
+          {
+            name: "MA20",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma20, width: 1.2 },
+            data: ma20,
+          },
+          {
+            name: "MA60",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma60, width: 1.2 },
+            data: ma60,
+          },
+        ]
+      : [
+          // 小卡片保持视觉干净：仅渲染 MA5 与 MA20
+          {
+            name: "MA5",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma5, width: 1.1 },
+            data: ma5,
+          },
+          {
+            name: "MA20",
+            type: "line",
+            xAxisIndex: 0,
+            yAxisIndex: 0,
+            symbol: "none",
+            lineStyle: { color: maColors.ma20, width: 1.1, opacity: 0.85 },
+            data: ma20,
+          },
+        ];
 
     chart.setOption(
       {
@@ -337,28 +425,27 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
           confine: true,
           backgroundColor: tooltipBg,
           borderColor: tooltipBorder,
-          textStyle: { color: tooltipText, fontSize: isLarge ? 12 : 11 },
+          textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
           formatter: (params: unknown) => {
             const arr = params as Array<{ dataIndex: number }>;
             if (!arr?.length) return "";
             const b = viewBars[arr[0].dataIndex];
             if (!b) return "";
-            const pctColor = b.pct_chg >= 0 ? UP_COLOR : DOWN_COLOR;
+            const pctColor = b.pct_chg >= 0 ? upColor : downColor;
             const flowLine =
               b.net_flow_yi !== null && b.net_flow_yi !== undefined
-                ? `<div>官方净申赎：<b style="color:${b.net_flow_yi >= 0 ? UP_COLOR : DOWN_COLOR}">${fmtSigned(b.net_flow_yi, 2, " 亿")}</b></div>`
+                ? `<div>官方净申赎：<span style="color:${
+                    b.net_flow_yi >= 0 ? upColor : downColor
+                  }">${fmtSigned(b.net_flow_yi, 2, " 亿")}</span></div>`
                 : "";
             return `
-              <div style="font-weight:700;margin-bottom:3px">${b.time}</div>
-              <div>开/收：<b>${b.open.toFixed(3)}</b> / <b>${b.close.toFixed(3)}</b> (<span style="color:${pctColor};font-weight:600">${fmtSigned(b.pct_chg, 2, "%")}</span>)</div>
+              <div style="font-weight:600;margin-bottom:4px">${b.time}</div>
+              <div>开/收：${b.open.toFixed(3)} / ${b.close.toFixed(3)} (<span style="color:${pctColor}">${fmtSigned(b.pct_chg, 2, "%")}</span>)</div>
               <div>高/低：${b.high.toFixed(3)} / ${b.low.toFixed(3)}</div>
-              <div>成交额：<b>${b.amount_yi >= 1 ? `${b.amount_yi.toFixed(2)} 亿` : `${b.amount_wan.toFixed(0)} 万`}</b></div>
+              <div>成交额：${b.amount_yi >= 1 ? `${b.amount_yi.toFixed(2)} 亿` : `${b.amount_wan.toFixed(0)} 万`}</div>
               ${flowLine}
-              <div style="margin-top:2px;font-size:10px;opacity:0.9">
-                <span style="color:${MA_COLORS.ma5}">MA5:${b.ma5?.toFixed(3) ?? "--"}</span> ·
-                <span style="color:${MA_COLORS.ma10}">MA10:${b.ma10?.toFixed(3) ?? "--"}</span> ·
-                <span style="color:${MA_COLORS.ma20}">MA20:${b.ma20?.toFixed(3) ?? "--"}</span> ·
-                <span style="color:${MA_COLORS.ma60}">MA60:${b.ma60?.toFixed(3) ?? "--"}</span>
+              <div style="margin-top:3px;font-size:11px;color:${axisLabelColor}">
+                MA5:${b.ma5?.toFixed(3) ?? "--"} · MA10:${b.ma10?.toFixed(3) ?? "--"} · MA20:${b.ma20?.toFixed(3) ?? "--"}
               </div>
             `;
           },
@@ -373,7 +460,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
                 "MA60",
                 showNetFlow ? "官方净申赎(亿)" : "成交额(亿)",
               ],
-              textStyle: { color: axisLabelColor, fontSize: 11 },
+              textStyle: { color: axisLabelColor, fontSize: 12 },
               top: 2,
             }
           : { show: false },
@@ -383,8 +470,8 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               { left: 56, right: 56, top: "63%", height: "20%" },
             ]
           : [
-              { left: 6, right: 44, top: 8, height: "55%" },
-              { left: 6, right: 44, top: "69%", height: "21%" },
+              { left: 8, right: 48, top: 8, height: "56%" },
+              { left: 8, right: 48, top: "70%", height: "20%" },
             ],
         dataZoom: isLarge
           ? [
@@ -397,10 +484,10 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
               {
                 type: "slider",
                 xAxisIndex: [0, 1],
-                bottom: 6,
+                bottom: 8,
                 height: 20,
                 borderColor: splitLineColor,
-                textStyle: { color: axisLabelColor },
+                textStyle: { color: axisLabelColor, fontFamily: MONO_FONT },
               },
             ]
           : [],
@@ -423,6 +510,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             axisTick: { show: false },
             axisLabel: {
               color: axisLabelColor,
+              fontFamily: MONO_FONT,
               fontSize: isLarge ? 11 : 10,
               showMaxLabel: true,
             },
@@ -437,6 +525,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             splitNumber: isLarge ? 4 : 3,
             axisLabel: {
               color: axisLabelColor,
+              fontFamily: MONO_FONT,
               fontSize: isLarge ? 11 : 10,
               formatter: (v: number) => Number(v).toFixed(3),
             },
@@ -451,6 +540,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             axisLabel: {
               show: isLarge || showNetFlow,
               color: axisLabelColor,
+              fontFamily: MONO_FONT,
               fontSize: 10,
               formatter: (v: number) =>
                 showNetFlow ? `${v > 0 ? "+" : ""}${v.toFixed(0)}亿` : `${v.toFixed(0)}`,
@@ -465,49 +555,14 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
             xAxisIndex: 0,
             yAxisIndex: 0,
             itemStyle: {
-              color: UP_COLOR,
-              color0: DOWN_COLOR,
-              borderColor: UP_COLOR,
-              borderColor0: DOWN_COLOR,
+              color: upColor,
+              color0: downColor,
+              borderColor: upColor,
+              borderColor0: downColor,
             },
             data: ohlc,
           },
-          {
-            name: "MA5",
-            type: "line",
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            symbol: "none",
-            lineStyle: { color: MA_COLORS.ma5, width: 1.2 },
-            data: ma5,
-          },
-          {
-            name: "MA10",
-            type: "line",
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            symbol: "none",
-            lineStyle: { color: MA_COLORS.ma10, width: 1.2 },
-            data: ma10,
-          },
-          {
-            name: "MA20",
-            type: "line",
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            symbol: "none",
-            lineStyle: { color: MA_COLORS.ma20, width: 1.2 },
-            data: ma20,
-          },
-          {
-            name: "MA60",
-            type: "line",
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            symbol: "none",
-            lineStyle: { color: MA_COLORS.ma60, width: 1.2 },
-            data: ma60,
-          },
+          ...maSeries,
           subSeries,
         ],
       },
@@ -518,7 +573,7 @@ export const IntradayMiniChart: React.FC<IntradayMiniChartProps> = ({
   return (
     <div
       ref={containerRef}
-      className={isLarge ? "h-[460px] w-full" : "h-[215px] w-full"}
+      className={isLarge ? "h-[464px] w-full" : "h-[224px] w-full"}
     />
   );
 };

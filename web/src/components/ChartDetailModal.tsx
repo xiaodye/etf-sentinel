@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import {
   Button,
   ButtonGroup,
-  Chip,
   Modal,
   ModalBody,
   ModalContent,
@@ -95,7 +94,7 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
     {
       label: "5m 量比 / 成交",
       val: `${quote.vol_ratio_5m.toFixed(2)}x / ${quote.amount_5m_wan.toFixed(0)}万`,
-      cls: quote.vol_ratio_5m >= 3 ? "text-rose-500" : "",
+      cls: quote.vol_ratio_5m >= 3 ? "text-[#dc2626] dark:text-[#e5484d]" : "",
     },
     {
       label: "全天累计成交",
@@ -103,7 +102,7 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
       cls: "",
     },
     {
-      label: "东财主力净流入",
+      label: "主力净流入",
       val: `${fmtSigned(mainYi, 2)} 亿元`,
       cls: ashareTextClass(mainYi),
     },
@@ -115,16 +114,16 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
   ];
 
   return (
-    <Modal isOpen={isOpen} onOpenChange={(open) => !open && onClose()} size="5xl" backdrop="blur">
-      <ModalContent>
-        <ModalHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-divider pr-10">
-          <div className="flex items-center gap-2.5">
-            <span className="font-mono text-lg font-bold">{quote.code}</span>
-            <span className="text-base font-semibold">{quote.name}</span>
-            <Chip size="sm" variant="flat" color="primary">
-              {quote.index_group}
-            </Chip>
-            {loading && <Spinner size="sm" />}
+    <Modal isOpen={isOpen} onOpenChange={(open) => !open && onClose()} size="5xl" backdrop="opaque">
+      <ModalContent className="rounded-2xl border border-divider bg-content1 shadow-none">
+        <ModalHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-divider px-6 py-4 pr-12">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-base font-medium text-foreground">{quote.code}</span>
+            <span className="text-base font-medium text-foreground">{quote.name}</span>
+            <span className="font-mono text-xs text-default-400">
+              {quote.index_group} · {quote.exchange}
+            </span>
+            {loading && <Spinner size="sm" color="default" />}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -134,7 +133,7 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
                   key={opt.key}
                   color={modalPeriod === opt.key ? "primary" : "default"}
                   variant={modalPeriod === opt.key ? "solid" : "bordered"}
-                  className="min-w-11 px-2.5 text-xs font-semibold"
+                  className="h-8 min-w-12 border-divider px-3 text-xs font-medium shadow-none"
                   onPress={() => setModalPeriod(opt.key)}
                 >
                   {opt.label}
@@ -143,19 +142,19 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
             </ButtonGroup>
 
             {modalPeriod === "1d" && (
-              <ButtonGroup size="sm" variant="flat">
+              <ButtonGroup size="sm" variant="bordered">
                 <Button
-                  color={subPane === "volume" ? "secondary" : "default"}
-                  variant={subPane === "volume" ? "flat" : "bordered"}
-                  className="px-2.5 text-xs"
+                  color={subPane === "volume" ? "primary" : "default"}
+                  variant={subPane === "volume" ? "solid" : "bordered"}
+                  className="h-8 border-divider px-3 text-xs font-medium shadow-none"
                   onPress={() => setSubPane("volume")}
                 >
                   成交额
                 </Button>
                 <Button
-                  color={subPane === "net_flow" ? "danger" : "default"}
-                  variant={subPane === "net_flow" ? "flat" : "bordered"}
-                  className="px-2.5 text-xs font-semibold"
+                  color={subPane === "net_flow" ? "primary" : "default"}
+                  variant={subPane === "net_flow" ? "solid" : "bordered"}
+                  className="h-8 border-divider px-3 text-xs font-medium shadow-none"
                   onPress={() => setSubPane("net_flow")}
                 >
                   官方净申赎(亿)
@@ -165,20 +164,20 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
           </div>
         </ModalHeader>
 
-        <ModalBody className="py-4 space-y-3.5">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        <ModalBody className="space-y-4 p-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             {stats.map((s) => (
               <div
                 key={s.label}
-                className="rounded-xl border border-default-200/70 bg-default-50/50 px-3 py-2 tabular-nums"
+                className="rounded-lg border border-divider bg-content2/50 px-3 py-2 tabular-nums"
               >
-                <div className="text-[11px] text-default-400">{s.label}</div>
-                <div className={`mt-0.5 text-sm font-bold ${s.cls}`}>{s.val}</div>
+                <div className="text-xs text-default-400">{s.label}</div>
+                <div className={`mt-1 font-mono text-sm font-medium ${s.cls}`}>{s.val}</div>
               </div>
             ))}
           </div>
 
-          <div className="rounded-xl border border-default-200/70 bg-content1 p-2">
+          <div className="rounded-xl border border-divider bg-content1 p-2">
             <IntradayMiniChart
               quote={quote}
               period={modalPeriod}
@@ -191,11 +190,16 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
           </div>
         </ModalBody>
 
-        <ModalFooter className="flex items-center justify-between border-t border-divider py-2.5">
+        <ModalFooter className="flex items-center justify-between border-t border-divider px-6 py-3">
           <span className="text-xs text-default-400">
-            提示：K 线模式下支持鼠标滚轮或底部滑块自由缩放历史区间（前复权）。
+            K 线模式下支持滚轮或底部滑块缩放历史区间（前复权）
           </span>
-          <Button size="sm" variant="flat" onPress={onClose}>
+          <Button
+            size="sm"
+            variant="bordered"
+            className="h-8 rounded-lg border-divider px-4 text-xs"
+            onPress={onClose}
+          >
             关闭
           </Button>
         </ModalFooter>

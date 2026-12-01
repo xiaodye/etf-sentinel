@@ -18,7 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "@heroui/react";
-import { Bot, Plus, Save, Send, Sliders, Trash2 } from "lucide-react";
+import { Plus, Save, Send, Trash2 } from "lucide-react";
 import { sentinelApi } from "../lib/api";
 import type { WatchlistConfigItem } from "../types/api";
 
@@ -130,7 +130,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
       if (res.ok) {
         addToast({
           title: "测试卡片发送成功",
-          description: "请打开手机或电脑飞书查看单聊消息！",
+          description: "请打开手机或电脑飞书查看单聊消息",
           color: "success",
         });
       } else {
@@ -156,7 +156,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
       await sentinelApi.saveThresholds(thresholds);
       addToast({
         title: "监控阈值已更新",
-        description: "新阈值已在下一轮盘中快照立即生效",
+        description: "新阈值已在下一轮盘中快照生效",
         color: "success",
       });
       onConfigSaved();
@@ -172,7 +172,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
   const handleSaveWatchlist = async () => {
     const valid = watchlist.filter((w) => /^\d{6}$/.test(w.code.trim()));
     if (!valid.length) {
-      addToast({ title: "校验未通过", description: "请至少保留一只 6 位数字代码的 ETF", color: "warning" });
+      addToast({
+        title: "校验未通过",
+        description: "请至少保留一只 6 位数字代码的 ETF",
+        color: "warning",
+      });
       return;
     }
     try {
@@ -204,18 +208,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {/* Feishu Card */}
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardHeader className="flex items-center justify-between border-b border-divider px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-primary" />
-              <span className="text-sm font-bold">飞书自建应用单聊配置</span>
-            </div>
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardHeader className="flex items-center justify-between border-b border-divider px-6 py-4">
+            <span className="text-sm font-medium text-foreground">飞书自建应用单聊配置</span>
             <Button
               size="sm"
-              color="secondary"
-              variant="flat"
+              variant="bordered"
+              className="h-8 rounded-lg border-divider text-xs"
               isLoading={testingFeishu}
-              startContent={!testingFeishu ? <Send className="h-3.5 w-3.5" /> : undefined}
+              startContent={
+                !testingFeishu ? (
+                  <Send className="h-4 w-4 stroke-[1.5] text-default-500" />
+                ) : undefined
+              }
               onPress={handleTestFeishu}
             >
               发送测试卡片
@@ -229,6 +234,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
               placeholder="cli_xxxxxxxx"
               size="sm"
               variant="bordered"
+              classNames={{ inputWrapper: "border-divider shadow-none" }}
               value={appId}
               onValueChange={setAppId}
             />
@@ -240,6 +246,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
               type="password"
               size="sm"
               variant="bordered"
+              classNames={{ inputWrapper: "border-divider shadow-none" }}
               value={appSecret}
               onValueChange={setAppSecret}
             />
@@ -249,6 +256,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
               placeholder="on_xxx 或 ou_xxx"
               size="sm"
               variant="bordered"
+              classNames={{ inputWrapper: "border-divider shadow-none" }}
               value={receiveId}
               onValueChange={setReceiveId}
             />
@@ -257,6 +265,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
               labelPlacement="outside"
               size="sm"
               variant="bordered"
+              classNames={{ trigger: "border-divider shadow-none" }}
               selectedKeys={[receiveIdType]}
               onSelectionChange={(keys) => {
                 const v = Array.from(keys)[0] as string;
@@ -269,14 +278,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
             </Select>
           </CardBody>
 
-          <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t border-divider px-4 py-2.5">
+          <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t border-divider px-6 py-3">
             <span className="text-xs text-default-400">
-              需开通 <code>im:message:send_as_bot</code> 权限并启用机器人能力后发布版本。
+              需开通 <code>im:message:send_as_bot</code> 权限并启用机器人能力后发布版本
             </span>
             <Button
               size="sm"
               color="primary"
-              startContent={<Save className="h-3.5 w-3.5" />}
+              variant="solid"
+              className="h-8 rounded-lg text-xs font-medium shadow-none"
+              startContent={<Save className="h-4 w-4 stroke-[1.5]" />}
               onPress={handleSaveFeishu}
             >
               保存飞书配置
@@ -285,16 +296,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
         </Card>
 
         {/* Thresholds Card */}
-        <Card className="border border-default-200/80" shadow="sm">
-          <CardHeader className="flex items-center justify-between border-b border-divider px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Sliders className="h-4 w-4 text-primary" />
-              <span className="text-sm font-bold">盘中异动与共振检测阈值（热生效）</span>
-            </div>
+        <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+          <CardHeader className="flex items-center justify-between border-b border-divider px-6 py-4">
+            <span className="text-sm font-medium text-foreground">
+              盘中异动与共振检测阈值（热生效）
+            </span>
             <Button
               size="sm"
               color="primary"
-              startContent={<Save className="h-3.5 w-3.5" />}
+              variant="solid"
+              className="h-8 rounded-lg text-xs font-medium shadow-none"
+              startContent={<Save className="h-4 w-4 stroke-[1.5]" />}
               onPress={handleSaveThresholds}
             >
               保存阈值
@@ -312,6 +324,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                   step={f.step || "0.1"}
                   size="sm"
                   variant="bordered"
+                  classNames={{ inputWrapper: "border-divider shadow-none" }}
                   value={String(thresholds[f.key] ?? "")}
                   onValueChange={(v) =>
                     setThresholds((prev) => ({ ...prev, [f.key]: Number(v) }))
@@ -332,7 +345,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                     setThresholds((prev) => ({ ...prev, [s.key]: checked }))
                   }
                 >
-                  <span className="text-xs">{s.label}</span>
+                  <span className="text-xs text-default-500">{s.label}</span>
                 </Switch>
               ))}
             </div>
@@ -341,14 +354,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
       </div>
 
       {/* Watchlist CRUD Card */}
-      <Card className="border border-default-200/80" shadow="sm">
-        <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b border-divider px-4 py-3">
-          <span className="text-sm font-bold">核心宽基 ETF 监控标的池管理</span>
+      <Card className="rounded-xl border border-divider bg-content1" shadow="none">
+        <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b border-divider px-6 py-4">
+          <span className="text-sm font-medium text-foreground">核心宽基 ETF 监控标的池管理</span>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
               variant="bordered"
-              startContent={<Plus className="h-3.5 w-3.5" />}
+              className="h-8 rounded-lg border-divider text-xs"
+              startContent={<Plus className="h-4 w-4 stroke-[1.5] text-default-500" />}
               onPress={() =>
                 setWatchlist((prev) => [
                   ...prev,
@@ -368,7 +382,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
             <Button
               size="sm"
               color="primary"
-              startContent={<Save className="h-3.5 w-3.5" />}
+              variant="solid"
+              className="h-8 rounded-lg text-xs font-medium shadow-none"
+              startContent={<Save className="h-4 w-4 stroke-[1.5]" />}
               onPress={handleSaveWatchlist}
             >
               保存标的池
@@ -376,8 +392,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
           </div>
         </CardHeader>
 
-        <CardBody className="p-0 overflow-x-auto">
-          <Table aria-label="标的池编辑表" removeWrapper>
+        <CardBody className="overflow-x-auto p-0">
+          <Table
+            aria-label="标的池编辑表"
+            removeWrapper
+            classNames={{
+              th: "bg-content2/60 text-default-400 text-xs font-medium",
+              td: "py-2 text-xs",
+            }}
+          >
             <TableHeader>
               <TableColumn>启用</TableColumn>
               <TableColumn>6位代码</TableColumn>
@@ -403,6 +426,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       size="sm"
                       variant="bordered"
                       className="w-28 font-mono"
+                      classNames={{ inputWrapper: "border-divider shadow-none" }}
                       value={w.code}
                       onValueChange={(v) => updateRow(idx, "code", v.trim())}
                     />
@@ -413,6 +437,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       size="sm"
                       variant="bordered"
                       className="w-44"
+                      classNames={{ inputWrapper: "border-divider shadow-none" }}
                       value={w.name}
                       onValueChange={(v) => updateRow(idx, "name", v)}
                     />
@@ -423,6 +448,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       size="sm"
                       variant="bordered"
                       className="w-32"
+                      classNames={{ trigger: "border-divider shadow-none" }}
                       selectedKeys={[w.exchange]}
                       onSelectionChange={(keys) => {
                         const v = Array.from(keys)[0] as "SH" | "SZ";
@@ -439,6 +465,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       size="sm"
                       variant="bordered"
                       className="w-32"
+                      classNames={{ trigger: "border-divider shadow-none" }}
                       selectedKeys={[w.index_group]}
                       onSelectionChange={(keys) => {
                         const v = Array.from(keys)[0] as string;
@@ -457,7 +484,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       type="number"
                       step="0.1"
                       variant="bordered"
-                      className="w-20"
+                      className="w-20 font-mono"
+                      classNames={{ inputWrapper: "border-divider shadow-none" }}
                       value={String(w.weight)}
                       onValueChange={(v) => updateRow(idx, "weight", Number(v))}
                     />
@@ -468,12 +496,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onConfigSaved }) =
                       size="sm"
                       color="danger"
                       variant="light"
+                      className="h-8 w-8"
                       aria-label="删除"
                       onPress={() =>
                         setWatchlist((prev) => prev.filter((_, i) => i !== idx))
                       }
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4 stroke-[1.5]" />
                     </Button>
                   </TableCell>
                 </TableRow>

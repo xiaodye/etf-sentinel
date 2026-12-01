@@ -162,7 +162,7 @@ export const App: React.FC = () => {
         onRefresh={() => fetchLiveAndSeries(true, period)}
       />
 
-      <main className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-[1600px] px-6 py-4">
         <Tabs
           aria-label="主导航标签"
           selectedKey={activeTab}
@@ -171,7 +171,7 @@ export const App: React.FC = () => {
           variant="underlined"
           classNames={{
             tabList: "gap-6 border-b border-divider w-full p-0",
-            cursor: "w-full bg-primary",
+            cursor: "w-full bg-foreground",
             tab: "max-w-fit px-1 h-11 text-sm font-medium",
           }}
         >
@@ -179,12 +179,12 @@ export const App: React.FC = () => {
             key="live"
             title={
               <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4" />
+                <Activity className="h-4 w-4 stroke-[1.5]" />
                 <span>多周期行情与共振墙</span>
               </div>
             }
           >
-            <div className="mt-3 space-y-4">
+            <div className="mt-4 space-y-4">
               <ResonanceStrip
                 groups={live?.groups || []}
                 selectedGroup={selectedGroup}
@@ -211,12 +211,12 @@ export const App: React.FC = () => {
             key="shares"
             title={
               <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4" />
+                <BarChart3 className="h-4 w-4 stroke-[1.5]" />
                 <span>盘后官方份额复盘</span>
               </div>
             }
           >
-            <div className="mt-3">
+            <div className="mt-4">
               <ShareFlowPanel isDark={isDark} />
             </div>
           </Tab>
@@ -225,12 +225,12 @@ export const App: React.FC = () => {
             key="alerts"
             title={
               <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4" />
+                <Bell className="h-4 w-4 stroke-[1.5]" />
                 <span>告警历史回放</span>
               </div>
             }
           >
-            <div className="mt-3">
+            <div className="mt-4">
               <AlertTimeline />
             </div>
           </Tab>
@@ -239,12 +239,12 @@ export const App: React.FC = () => {
             key="settings"
             title={
               <div className="flex items-center gap-2">
-                <Settings className="h-4 w-4" />
+                <Settings className="h-4 w-4 stroke-[1.5]" />
                 <span>阈值与飞书配置</span>
               </div>
             }
           >
-            <div className="mt-3">
+            <div className="mt-4">
               <SettingsPanel onConfigSaved={() => fetchLiveAndSeries(true, period)} />
             </div>
           </Tab>
