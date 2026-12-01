@@ -10,7 +10,7 @@ import type {
   LiveResponse,
   RealtimeQuote,
 } from "./types/api";
-import { TopNavbar } from "./components/TopNavbar";
+import { TopNavbar, type ThemeMode } from "./components/TopNavbar";
 import { ResonanceStrip } from "./components/ResonanceStrip";
 import { EtfGridWall } from "./components/EtfGridWall";
 import { ChartDetailModal } from "./components/ChartDetailModal";
@@ -20,10 +20,16 @@ import { SettingsPanel } from "./components/SettingsPanel";
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>("live");
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    const saved = localStorage.getItem("etf_theme");
-    return saved ? saved === "dark" : true;
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("etf_theme_mode");
+    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
   });
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true
+  );
+  const isDark = themeMode === "system" ? systemDark : themeMode === "dark";
 
   const [period, setPeriod] = useState<ChartPeriod>(
     () => (localStorage.getItem("etf_chart_period") as ChartPeriod) || "intraday"
@@ -44,14 +50,20 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
 
   useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    setSystemDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
     const html = document.documentElement;
-    if (isDark) {
-      html.classList.add("dark");
-    } else {
-      html.classList.remove("dark");
-    }
-    localStorage.setItem("etf_theme", isDark ? "dark" : "light");
-  }, [isDark]);
+    html.classList.toggle("dark", isDark);
+    html.style.colorScheme = isDark ? "dark" : "light";
+    localStorage.setItem("etf_theme_mode", themeMode);
+  }, [isDark, themeMode]);
 
   const handleChangePeriod = (p: ChartPeriod) => {
     setPeriod(p);
@@ -142,9 +154,10 @@ export const App: React.FC = () => {
         feishuConfigured={Boolean(live?.feishu_configured)}
         backfillStatus={live?.backfill_status || ""}
         benchmarks={live?.benchmarks || {}}
+        themeMode={themeMode}
         isDark={isDark}
         loading={loading}
-        onToggleTheme={() => setIsDark((d) => !d)}
+        onChangeThemeMode={setThemeMode}
         onToggleMute={handleToggleMute}
         onRefresh={() => fetchLiveAndSeries(true, period)}
       />

@@ -1,8 +1,17 @@
 import React from "react";
-import { Button, Chip, Tooltip } from "@heroui/react";
+import {
+  Button,
+  Chip,
+  Dropdown,
+  DropdownItem,
+  DropdownMenu,
+  DropdownTrigger,
+  Tooltip,
+} from "@heroui/react";
 import {
   BellOff,
   BellRing,
+  Monitor,
   Moon,
   Radio,
   RefreshCw,
@@ -12,6 +21,8 @@ import {
 import type { BenchmarkQuote } from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 
+export type ThemeMode = "system" | "light" | "dark";
+
 interface TopNavbarProps {
   marketStatus: string;
   source: string;
@@ -20,9 +31,10 @@ interface TopNavbarProps {
   feishuConfigured: boolean;
   backfillStatus: string;
   benchmarks: Record<string, BenchmarkQuote>;
+  themeMode: ThemeMode;
   isDark: boolean;
   loading: boolean;
-  onToggleTheme: () => void;
+  onChangeThemeMode: (mode: ThemeMode) => void;
   onToggleMute: () => void;
   onRefresh: () => void;
 }
@@ -37,9 +49,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   feishuConfigured,
   backfillStatus,
   benchmarks,
+  themeMode,
   isDark,
   loading,
-  onToggleTheme,
+  onChangeThemeMode,
   onToggleMute,
   onRefresh,
 }) => {
@@ -128,15 +141,61 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             </Button>
           </Tooltip>
 
-          <Button
-            isIconOnly
-            size="sm"
-            variant="bordered"
-            aria-label="切换深浅色主题"
-            onPress={onToggleTheme}
-          >
-            {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
-          </Button>
+          <Dropdown placement="bottom-end">
+            <DropdownTrigger>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="bordered"
+                aria-label="切换外观主题"
+                title={
+                  themeMode === "system"
+                    ? `跟随系统（当前：${isDark ? "深色" : "浅色"}）`
+                    : themeMode === "dark"
+                    ? "深色模式"
+                    : "浅色模式"
+                }
+              >
+                {themeMode === "system" ? (
+                  <Monitor className="h-4 w-4 text-primary" />
+                ) : themeMode === "dark" ? (
+                  <Moon className="h-4 w-4 text-indigo-400" />
+                ) : (
+                  <Sun className="h-4 w-4 text-amber-500" />
+                )}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              aria-label="主题外观模式"
+              selectionMode="single"
+              disallowEmptySelection
+              selectedKeys={new Set([themeMode])}
+              onSelectionChange={(keys) => {
+                const selected = Array.from(keys)[0] as ThemeMode;
+                if (selected) onChangeThemeMode(selected);
+              }}
+            >
+              <DropdownItem
+                key="system"
+                startContent={<Monitor className="h-4 w-4 text-primary" />}
+                description={`自动匹配系统（当前${isDark ? "深色" : "浅色"}）`}
+              >
+                跟随系统
+              </DropdownItem>
+              <DropdownItem
+                key="light"
+                startContent={<Sun className="h-4 w-4 text-amber-500" />}
+              >
+                白天模式
+              </DropdownItem>
+              <DropdownItem
+                key="dark"
+                startContent={<Moon className="h-4 w-4 text-indigo-400" />}
+              >
+                夜间模式
+              </DropdownItem>
+            </DropdownMenu>
+          </Dropdown>
 
           <Button
             size="sm"
