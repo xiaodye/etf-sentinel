@@ -1,3 +1,16 @@
+export interface HealthResponse {
+  status: string;
+  now: string;
+  market_status: string;
+  source: string;
+  last_poll_at: string;
+  consecutive_errors: number;
+  feishu_configured: boolean;
+  backfill_status: string;
+  muted: boolean;
+  mute_state: { muted_until?: string | null };
+}
+
 export interface BenchmarkQuote {
   code: string;
   name: string;

@@ -2,6 +2,7 @@ import type {
   AlertItem,
   AppConfigResponse,
   ChartPeriod,
+  HealthResponse,
   IntradayBatchResponse,
   KlineBatchResponse,
   KlineSeries,
@@ -23,6 +24,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const sentinelApi = {
+  getHealth: () => request<HealthResponse>("/api/health"),
   getLive: (refresh = false) =>
     request<LiveResponse>(`/api/live${refresh ? "?refresh=true" : ""}`),
   getIntradayBatch: () => request<IntradayBatchResponse>("/api/intraday-batch"),

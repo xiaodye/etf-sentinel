@@ -9,14 +9,14 @@ export function ashareTextClass(v: number | null | undefined): string {
   const n = Number(v || 0);
   if (n > 0) return "text-[#dc2626] dark:text-[#e5484d]";
   if (n < 0) return "text-[#16a34a] dark:text-[#4cc38a]";
-  return "text-default-500";
+  return "text-muted";
 }
 
 export function ashareBgClass(v: number | null | undefined): string {
   const n = Number(v || 0);
   if (n > 0) return "bg-[#dc2626]/10 text-[#dc2626] dark:bg-[#e5484d]/10 dark:text-[#e5484d] border-[#dc2626]/25 dark:border-[#e5484d]/25";
   if (n < 0) return "bg-[#16a34a]/10 text-[#16a34a] dark:bg-[#4cc38a]/10 dark:text-[#4cc38a] border-[#16a34a]/25 dark:border-[#4cc38a]/25";
-  return "bg-content2 text-default-500 border-divider";
+  return "bg-surface-secondary text-muted border-border";
 }
 
 export function formatDirectionCn(dir: string): string {
