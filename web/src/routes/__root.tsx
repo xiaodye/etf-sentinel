@@ -90,6 +90,8 @@ function AppShell() {
       queryClient.setQueryData(["live"], freshLive);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["intraday-batch"] }),
+        queryClient.invalidateQueries({ queryKey: ["klines-batch"] }),
+        queryClient.invalidateQueries({ queryKey: ["kline-single"] }),
         queryClient.invalidateQueries({ queryKey: ["health"] }),
       ]);
     } catch (err) {

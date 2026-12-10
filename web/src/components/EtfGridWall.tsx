@@ -1,13 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, ButtonGroup, Card, ListBox, Select, Tooltip } from "@heroui/react";
+import { Button, ButtonGroup, Card, ListBox, Select, Spinner, Tooltip } from "@heroui/react";
 import { ArrowUpDown, Expand, LayoutGrid, List } from "lucide-react";
-import type { IntradaySeries, RealtimeQuote } from "../types/api";
+import type {
+  ChartPeriod,
+  DailySubPane,
+  IntradaySeries,
+  KlineSeries,
+  RealtimeQuote,
+} from "../types/api";
 import { ashareTextClass, fmtSigned, formatAlertBadge } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 
+export const PERIOD_OPTIONS: Array<{ key: ChartPeriod; label: string }> = [
+  { key: "intraday", label: "分时" },
+  { key: "5m", label: "5分" },
+  { key: "15m", label: "15分" },
+  { key: "60m", label: "60分" },
+  { key: "1d", label: "日K" },
+  { key: "1w", label: "周K" },
+];
+
 interface EtfGridWallProps {
   quotes: RealtimeQuote[];
+  period: ChartPeriod;
+  onChangePeriod: (p: ChartPeriod) => void;
+  dailySubPane: DailySubPane;
+  onChangeDailySubPane: (s: DailySubPane) => void;
+  klineLoading: boolean;
   intradayMap: Record<string, IntradaySeries>;
+  klineMap: Record<string, KlineSeries>;
   selectedGroup: string;
   onSelectGroup: (g: string) => void;
   onOpenDetail: (code: string) => void;
@@ -26,7 +47,13 @@ const SORT_OPTIONS: Array<{ id: SortKey; label: string }> = [
 
 export function EtfGridWall({
   quotes,
+  period,
+  onChangePeriod,
+  dailySubPane,
+  onChangeDailySubPane,
+  klineLoading,
   intradayMap,
+  klineMap,
   selectedGroup,
   onSelectGroup,
   onOpenDetail,
@@ -101,7 +128,44 @@ export function EtfGridWall({
     <div className="space-y-4">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ButtonGroup size="sm" variant="outline">
+            {PERIOD_OPTIONS.map((opt) => (
+              <Button
+                key={opt.key}
+                size="sm"
+                variant={period === opt.key ? "primary" : "outline"}
+                className="h-8 min-w-12 px-3 text-xs font-medium"
+                onPress={() => onChangePeriod(opt.key)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </ButtonGroup>
+
+          {period === "1d" && (
+            <ButtonGroup size="sm" variant="outline">
+              <Button
+                size="sm"
+                variant={dailySubPane === "volume" ? "primary" : "outline"}
+                className="h-8 px-3 text-xs font-medium"
+                onPress={() => onChangeDailySubPane("volume")}
+              >
+                成交额
+              </Button>
+              <Button
+                size="sm"
+                variant={dailySubPane === "net_flow" ? "primary" : "outline"}
+                className="h-8 px-3 text-xs font-medium"
+                onPress={() => onChangeDailySubPane("net_flow")}
+              >
+                官方净申赎(亿)
+              </Button>
+            </ButtonGroup>
+          )}
+
+          {klineLoading && <Spinner size="sm" />}
+
           {selectedGroup !== "ALL" && (
             <Button
               size="sm"
@@ -113,9 +177,12 @@ export function EtfGridWall({
             </Button>
           )}
 
-          <span className="text-xs text-muted">
-            {sampleDate ? `${sampleDate} · ` : ""}
-            上窗格 价格/均价VWAP/昨收 · 下窗格 成交额/≥3x金色爆量/10日基线
+          <span className="hidden 2xl:inline text-xs text-muted">
+            {period === "intraday"
+              ? `${sampleDate ? `${sampleDate} · ` : ""}上窗格 价格/VWAP/昨收 · 下窗格 成交额/≥3x金色爆量/10日基线`
+              : period === "1d" && dailySubPane === "net_flow"
+                ? "前复权日K · MA5/10/20/60 · 下窗格 交易所官方每日净申赎(亿元)"
+                : "前复权 K 线 · 橙 MA5 / 灰 MA10 / 浅灰 MA20 / 蓝 MA60"}
           </span>
         </div>
 
@@ -191,6 +258,8 @@ export function EtfGridWall({
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
             const mainYi = (q.main_net_inflow || 0) / 1e8;
+            const kBars = klineMap[q.code]?.bars;
+            const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
             let borderCls = "border-border hover:border-foreground/30";
             if (q.signal_level === "STRONG") {
@@ -234,7 +303,7 @@ export function EtfGridWall({
                       >
                         <Expand className="h-3.5 w-3.5 stroke-[1.5]" />
                       </Button>
-                      <Tooltip.Content>放大查看高清分时与缩放</Tooltip.Content>
+                      <Tooltip.Content>放大查看多周期高清图表与缩放</Tooltip.Content>
                     </Tooltip>
                   </div>
                 </Card.Header>
@@ -263,16 +332,26 @@ export function EtfGridWall({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between font-mono text-xs tabular-nums text-muted">
-                    <span>
-                      均价{" "}
+                  {period !== "intraday" && lastK ? (
+                    <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs tabular-nums text-muted">
                       <span className="text-[#d97706] dark:text-[#e5a93c]">
-                        {intradayMap[q.code]?.bars?.slice(-1)[0]?.vwap?.toFixed(3) ||
-                          q.price.toFixed(3)}
+                        MA5 {lastK.ma5?.toFixed(3) ?? "--"}
                       </span>
-                    </span>
-                    <span>昨收 {q.pre_close.toFixed(3)}</span>
-                  </div>
+                      <span>MA10 {lastK.ma10?.toFixed(3) ?? "--"}</span>
+                      <span>MA20 {lastK.ma20?.toFixed(3) ?? "--"}</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between font-mono text-xs tabular-nums text-muted">
+                      <span>
+                        均价{" "}
+                        <span className="text-[#d97706] dark:text-[#e5a93c]">
+                          {intradayMap[q.code]?.bars?.slice(-1)[0]?.vwap?.toFixed(3) ||
+                            q.price.toFixed(3)}
+                        </span>
+                      </span>
+                      <span>昨收 {q.pre_close.toFixed(3)}</span>
+                    </div>
+                  )}
 
                   <div
                     role="button"
@@ -289,8 +368,10 @@ export function EtfGridWall({
                   >
                     <IntradayMiniChart
                       quote={q}
-                      period="intraday"
+                      period={period}
                       intradayData={intradayMap[q.code]}
+                      klineData={klineMap[q.code]}
+                      dailySubPane={dailySubPane}
                       isDark={isDark}
                     />
                   </div>
