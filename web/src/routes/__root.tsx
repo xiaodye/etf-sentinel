@@ -1,14 +1,21 @@
-import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   HeadContent,
   Outlet,
   Scripts,
   createRootRouteWithContext,
 } from "@tanstack/react-router";
-import { Toast } from "@heroui/react";
+import { Toast, toast } from "@heroui/react";
 import { TopNavbar } from "../components/TopNavbar";
 import { sentinelApi } from "../lib/api";
+import { SseProvider, useSseStatus } from "../lib/sse";
 import { THEME_INIT_SCRIPT, ThemeProvider } from "../lib/theme";
 import appCss from "../index.css?url";
 
@@ -37,26 +44,77 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 });
 
 function AppShell() {
-  const {
-    data: health,
-    isFetching,
-    refetch,
-  } = useQuery({
+  const queryClient = useQueryClient();
+  const { status: sseStatus, isFallbackPolling } = useSseStatus();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const { data: live } = useQuery({
+    queryKey: ["live"],
+    queryFn: () => sentinelApi.getLive(false),
+    refetchInterval: isFallbackPolling ? 8_000 : false,
+  });
+
+  const { data: health } = useQuery({
     queryKey: ["health"],
     queryFn: sentinelApi.getHealth,
-    refetchInterval: 15_000,
+    refetchInterval: isFallbackPolling ? 15_000 : 30_000,
   });
+
+  const muteMutation = useMutation({
+    mutationFn: (minutes: number) => sentinelApi.setMute(minutes),
+    onSuccess: (res) => {
+      if (res.muted) {
+        toast.warning("已开启盘中静音 30 分钟");
+      } else {
+        toast.success("已恢复盘中飞书推送");
+      }
+      void queryClient.invalidateQueries({ queryKey: ["live"] });
+      void queryClient.invalidateQueries({ queryKey: ["health"] });
+    },
+    onError: (err) => {
+      toast.danger("静音操作失败", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    },
+  });
+
+  const handleToggleMute = () => {
+    const isCurrentlyMuted = Boolean(live?.muted ?? health?.muted);
+    muteMutation.mutate(isCurrentlyMuted ? 0 : 30);
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const freshLive = await sentinelApi.getLive(true);
+      queryClient.setQueryData(["live"], freshLive);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["intraday-batch"] }),
+        queryClient.invalidateQueries({ queryKey: ["health"] }),
+      ]);
+    } catch (err) {
+      toast.danger("刷新行情数据失败", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background text-foreground">
       <TopNavbar
+        live={live}
         health={health}
-        isFetching={isFetching}
+        sseStatus={sseStatus}
+        isFetching={refreshing}
+        isMuting={muteMutation.isPending}
+        onToggleMute={handleToggleMute}
         onRefresh={() => {
-          void refetch();
+          void handleRefresh();
         }}
       />
-      <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1600px] px-4 py-4 sm:px-6">
         <Outlet />
       </main>
     </div>
@@ -70,8 +128,10 @@ function RootComponent() {
     <RootDocument>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
-          <Toast.Provider placement="top end" />
-          <AppShell />
+          <SseProvider>
+            <Toast.Provider placement="top end" />
+            <AppShell />
+          </SseProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </RootDocument>

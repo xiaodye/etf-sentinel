@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -213,12 +214,13 @@ async def fetch_sina_batch(
 
 async def fetch_realtime_quotes(
     watchlist: list[WatchlistItem],
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[RealtimeQuote], dict[str, dict[str, Any]], str]:
     """
     融合采集：
-    1. 东财为主源（含主力/超大单资金流 + 基准指数）
-    2. 腾讯做五档盘口 & 外盘/内盘补全，并在东财故障时自动接管主源
-    3. 新浪作为最终兜底
+    1. 东财为主源（含主力/超大单资金流 + 基准指数）与腾讯五档盘口/内外盘并发拉取
+    2. 东财故障时由腾讯自动接管主源
+    3. 双源皆空时自动降级新浪兜底
     返回：(quotes, benchmarks, active_source)
     """
     enabled = [w for w in watchlist if w.enabled]
@@ -232,20 +234,30 @@ async def fetch_realtime_quotes(
     sina_etfs: dict[str, dict[str, Any]] = {}
     source_tags: list[str] = []
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
-        try:
-            em_etfs, em_bench = await fetch_eastmoney_batch(client, enabled)
+    client_kwargs: dict[str, Any] = {"follow_redirects": True}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        em_res, tx_res = await asyncio.gather(
+            fetch_eastmoney_batch(client, enabled),
+            fetch_tencent_batch(client, enabled),
+            return_exceptions=True,
+        )
+
+        if isinstance(em_res, BaseException):
+            logger.warning("Eastmoney realtime fetch failed: %s", em_res)
+        else:
+            em_etfs, em_bench = em_res
             if em_etfs:
                 source_tags.append("eastmoney")
-        except Exception as e:
-            logger.warning("Eastmoney realtime fetch failed: %s", e)
 
-        try:
-            tx_etfs, tx_bench = await fetch_tencent_batch(client, enabled)
+        if isinstance(tx_res, BaseException):
+            logger.warning("Tencent realtime fetch failed: %s", tx_res)
+        else:
+            tx_etfs, tx_bench = tx_res
             if tx_etfs:
                 source_tags.append("tencent")
-        except Exception as e:
-            logger.warning("Tencent realtime fetch failed: %s", e)
 
         if not em_etfs and not tx_etfs:
             try:
