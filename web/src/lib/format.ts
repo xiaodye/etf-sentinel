@@ -35,3 +35,44 @@ export function formatAlertBadge(level: string, dir: string): string {
   }
   return "平稳";
 }
+
+export interface SignalVisualStyle {
+  textCls: string;
+  leftAccentCls: string;
+  chipColor: "danger" | "success" | "warning" | "default";
+  toastKind: "danger" | "success" | "warning" | "info";
+}
+
+/** 统一收敛 STRONG/WARN/HEALTH × BUY/SELL 的红涨护盘 / 绿跌派发 / 橙色异动语义样式 */
+export function getSignalVisualStyle(level: string, direction: string): SignalVisualStyle {
+  if (level === "STRONG") {
+    if (direction === "SELL") {
+      return {
+        textCls: "text-[#16a34a] dark:text-[#4cc38a]",
+        leftAccentCls: "border-l-[#16a34a] dark:border-l-[#4cc38a]",
+        chipColor: "success",
+        toastKind: "success",
+      };
+    }
+    return {
+      textCls: "text-[#dc2626] dark:text-[#e5484d]",
+      leftAccentCls: "border-l-[#dc2626] dark:border-l-[#e5484d]",
+      chipColor: "danger",
+      toastKind: "danger",
+    };
+  }
+  if (level === "WARN") {
+    return {
+      textCls: "text-[#d97706] dark:text-[#e5a93c]",
+      leftAccentCls: "border-l-[#d97706] dark:border-l-[#e5a93c]",
+      chipColor: "warning",
+      toastKind: "warning",
+    };
+  }
+  return {
+    textCls: "text-muted",
+    leftAccentCls: "border-l-foreground/40",
+    chipColor: "default",
+    toastKind: "info",
+  };
+}

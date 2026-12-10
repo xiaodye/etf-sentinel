@@ -7,6 +7,7 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
+import { CHART_MONO_FONT, getChartPalette } from "../lib/chartTheme";
 import { fmtSigned } from "../lib/format";
 
 interface IntradayMiniChartProps {
@@ -19,8 +20,11 @@ interface IntradayMiniChartProps {
   isDark: boolean;
 }
 
-const MONO_FONT =
-  '"JetBrains Mono", "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace';
+interface SavedZoomRange {
+  key: string;
+  start: number;
+  end: number;
+}
 
 export function IntradayMiniChart({
   quote,
@@ -33,6 +37,10 @@ export function IntradayMiniChart({
 }: IntradayMiniChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const zoomKey = `${quote.code}:${period}:${dailySubPane}`;
+  const activeZoomKeyRef = useRef<string>(zoomKey);
+  const savedZoomRef = useRef<SavedZoomRange | null>(null);
+  activeZoomKeyRef.current = zoomKey;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -40,12 +48,30 @@ export function IntradayMiniChart({
     const chart = echarts.init(el);
     chartRef.current = chart;
 
+    const handleDataZoom = (ev: unknown) => {
+      const payload = ev as {
+        start?: number;
+        end?: number;
+        batch?: Array<{ start?: number; end?: number }>;
+      };
+      const entry = payload.batch?.[0] ?? payload;
+      if (typeof entry.start === "number" && typeof entry.end === "number") {
+        savedZoomRef.current = {
+          key: activeZoomKeyRef.current,
+          start: entry.start,
+          end: entry.end,
+        };
+      }
+    };
+    chart.on("datazoom", handleDataZoom);
+
     const ro = new ResizeObserver(() => {
       chart.resize();
     });
     ro.observe(el);
 
     return () => {
+      chart.off("datazoom", handleDataZoom);
       ro.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -56,25 +82,24 @@ export function IntradayMiniChart({
     const chart = chartRef.current;
     if (!chart) return;
 
-    const upColor = isDark ? "#e5484d" : "#dc2626";
-    const downColor = isDark ? "#4cc38a" : "#16a34a";
-    const vwapColor = isDark ? "#e5a93c" : "#d97706";
-    const maColors = {
-      ma5: vwapColor,
-      ma10: isDark ? "#a1a1a6" : "#525252",
-      ma20: isDark ? "#85858b" : "#737373",
-      ma60: isDark ? "#60a5fa" : "#2563eb",
-    };
+    const {
+      upColor,
+      downColor,
+      vwapColor,
+      maColors,
+      axisLabelColor,
+      splitLineColor,
+      tooltipBg,
+      tooltipBorder,
+      tooltipText,
+    } = getChartPalette(isDark);
 
-    const axisLabelColor = isDark ? "#85858b" : "#737373";
-    const splitLineColor = isDark
-      ? "rgba(237, 237, 237, 0.07)"
-      : "rgba(23, 23, 23, 0.08)";
-    const tooltipBg = isDark ? "#19191b" : "#ffffff";
-    const tooltipBorder = isDark
-      ? "rgba(237, 237, 237, 0.14)"
-      : "rgba(23, 23, 23, 0.12)";
-    const tooltipText = isDark ? "#ededed" : "#171717";
+    const resolveZoom = (defaultStart: number): { start: number; end: number } => {
+      if (savedZoomRef.current && savedZoomRef.current.key === zoomKey) {
+        return { start: savedZoomRef.current.start, end: savedZoomRef.current.end };
+      }
+      return { start: defaultStart, end: 100 };
+    };
 
     // ==================== 1. 分时上下独立双窗格 ====================
     if (period === "intraday") {
@@ -119,7 +144,7 @@ export function IntradayMiniChart({
             confine: true,
             backgroundColor: tooltipBg,
             borderColor: tooltipBorder,
-            textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
+            textStyle: { color: tooltipText, fontSize: 12, fontFamily: CHART_MONO_FONT },
             formatter: (params: unknown) => {
               const arr = params as Array<{ dataIndex: number }>;
               if (!arr?.length) return "";
@@ -153,22 +178,27 @@ export function IntradayMiniChart({
                 { left: 8, right: 48, top: "70%", height: "20%" },
               ],
           dataZoom: isLarge
-            ? [
-                {
-                  type: "inside",
-                  xAxisIndex: [0, 1],
-                  start: 0,
-                  end: 100,
-                },
-                {
-                  type: "slider",
-                  xAxisIndex: [0, 1],
-                  bottom: 8,
-                  height: 20,
-                  borderColor: splitLineColor,
-                  textStyle: { color: axisLabelColor, fontFamily: MONO_FONT },
-                },
-              ]
+            ? (() => {
+                const zoom = resolveZoom(0);
+                return [
+                  {
+                    type: "inside",
+                    xAxisIndex: [0, 1],
+                    start: zoom.start,
+                    end: zoom.end,
+                  },
+                  {
+                    type: "slider",
+                    xAxisIndex: [0, 1],
+                    start: zoom.start,
+                    end: zoom.end,
+                    bottom: 8,
+                    height: 20,
+                    borderColor: splitLineColor,
+                    textStyle: { color: axisLabelColor, fontFamily: CHART_MONO_FONT },
+                  },
+                ];
+              })()
             : [],
           xAxis: [
             {
@@ -189,7 +219,7 @@ export function IntradayMiniChart({
               axisTick: { show: false },
               axisLabel: {
                 color: axisLabelColor,
-                fontFamily: MONO_FONT,
+                fontFamily: CHART_MONO_FONT,
                 fontSize: isLarge ? 11 : 10,
                 interval: (_idx: number, val: string) =>
                   isLarge
@@ -208,7 +238,7 @@ export function IntradayMiniChart({
               splitNumber: isLarge ? 4 : 3,
               axisLabel: {
                 color: axisLabelColor,
-                fontFamily: MONO_FONT,
+                fontFamily: CHART_MONO_FONT,
                 fontSize: isLarge ? 11 : 10,
                 formatter: (v: number) => Number(v).toFixed(3),
               },
@@ -222,7 +252,7 @@ export function IntradayMiniChart({
               axisLabel: {
                 show: isLarge,
                 color: axisLabelColor,
-                fontFamily: MONO_FONT,
+                fontFamily: CHART_MONO_FONT,
                 fontSize: 10,
                 formatter: (v: number) =>
                   v >= 10000 ? `${(v / 10000).toFixed(1)}亿` : `${v.toFixed(0)}`,
@@ -253,7 +283,7 @@ export function IntradayMiniChart({
                         show: isLarge,
                         formatter: `昨收 ${preClose.toFixed(3)}`,
                         color: axisLabelColor,
-                        fontFamily: MONO_FONT,
+                        fontFamily: CHART_MONO_FONT,
                         fontSize: 10,
                       },
                       lineStyle: { color: axisLabelColor, type: "dotted", width: 1, opacity: 0.7 },
@@ -398,7 +428,7 @@ export function IntradayMiniChart({
           confine: true,
           backgroundColor: tooltipBg,
           borderColor: tooltipBorder,
-          textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
+          textStyle: { color: tooltipText, fontSize: 12, fontFamily: CHART_MONO_FONT },
           formatter: (params: unknown) => {
             const arr = params as Array<{ dataIndex: number }>;
             if (!arr?.length) return "";
@@ -447,22 +477,31 @@ export function IntradayMiniChart({
               { left: 8, right: 48, top: "70%", height: "20%" },
             ],
         dataZoom: isLarge
-          ? [
-              {
-                type: "inside",
-                xAxisIndex: [0, 1],
-                start: Math.max(0, Math.round((1 - 80 / Math.max(1, viewBars.length)) * 100)),
-                end: 100,
-              },
-              {
-                type: "slider",
-                xAxisIndex: [0, 1],
-                bottom: 8,
-                height: 20,
-                borderColor: splitLineColor,
-                textStyle: { color: axisLabelColor, fontFamily: MONO_FONT },
-              },
-            ]
+          ? (() => {
+              const defaultStart = Math.max(
+                0,
+                Math.round((1 - 80 / Math.max(1, viewBars.length)) * 100)
+              );
+              const zoom = resolveZoom(defaultStart);
+              return [
+                {
+                  type: "inside",
+                  xAxisIndex: [0, 1],
+                  start: zoom.start,
+                  end: zoom.end,
+                },
+                {
+                  type: "slider",
+                  xAxisIndex: [0, 1],
+                  start: zoom.start,
+                  end: zoom.end,
+                  bottom: 8,
+                  height: 20,
+                  borderColor: splitLineColor,
+                  textStyle: { color: axisLabelColor, fontFamily: CHART_MONO_FONT },
+                },
+              ];
+            })()
           : [],
         xAxis: [
           {
@@ -483,7 +522,7 @@ export function IntradayMiniChart({
             axisTick: { show: false },
             axisLabel: {
               color: axisLabelColor,
-              fontFamily: MONO_FONT,
+              fontFamily: CHART_MONO_FONT,
               fontSize: isLarge ? 11 : 10,
               showMaxLabel: true,
             },
@@ -498,7 +537,7 @@ export function IntradayMiniChart({
             splitNumber: isLarge ? 4 : 3,
             axisLabel: {
               color: axisLabelColor,
-              fontFamily: MONO_FONT,
+              fontFamily: CHART_MONO_FONT,
               fontSize: isLarge ? 11 : 10,
               formatter: (v: number) => Number(v).toFixed(3),
             },
@@ -513,7 +552,7 @@ export function IntradayMiniChart({
             axisLabel: {
               show: isLarge || showNetFlow,
               color: axisLabelColor,
-              fontFamily: MONO_FONT,
+              fontFamily: CHART_MONO_FONT,
               fontSize: 10,
               formatter: (v: number) =>
                 showNetFlow ? `${v > 0 ? "+" : ""}${v.toFixed(0)}亿` : `${v.toFixed(0)}`,
@@ -541,7 +580,7 @@ export function IntradayMiniChart({
       },
       true
     );
-  }, [quote, period, intradayData, klineData, dailySubPane, isLarge, isDark]);
+  }, [quote.code, quote.pre_close, quote.pct_chg, period, intradayData, klineData, dailySubPane, isLarge, isDark, zoomKey]);
 
   return (
     <div

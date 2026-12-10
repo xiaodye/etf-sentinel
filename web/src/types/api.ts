@@ -189,15 +189,49 @@ export interface WatchlistConfigItem {
   weight: number;
 }
 
+export interface ThresholdsConfig {
+  warn_vol_ratio_5m: number;
+  strong_vol_ratio_5m: number;
+  warn_vol_ratio_1m: number;
+  strong_vol_ratio_1m: number;
+  min_amount_5m_wan: number;
+  strong_amount_5m_wan: number;
+  min_amount_1m_wan: number;
+  premium_threshold_pct: number;
+  big_flow_5m_wan: number;
+  resonance_window_sec: number;
+  same_group_resonance_count: number;
+  cross_group_resonance_count: number;
+  open_guard_minutes: number;
+  open_guard_multiplier: number;
+  warn_cooldown_min: number;
+  strong_cooldown_min: number;
+  baseline_days: number;
+  enable_warn_push: boolean;
+  enable_strong_push: boolean;
+  enable_close_report: boolean;
+  enable_preopen_share_report: boolean;
+}
+
+export type NumericThresholdKey = {
+  [K in keyof ThresholdsConfig]: ThresholdsConfig[K] extends number ? K : never;
+}[keyof ThresholdsConfig];
+
+export type BooleanThresholdKey = {
+  [K in keyof ThresholdsConfig]: ThresholdsConfig[K] extends boolean ? K : never;
+}[keyof ThresholdsConfig];
+
+export interface FeishuConfigSummary {
+  app_id: string;
+  app_secret_masked: string;
+  has_secret: boolean;
+  receive_id: string;
+  receive_id_type: string;
+}
+
 export interface AppConfigResponse {
   watchlist: WatchlistConfigItem[];
-  thresholds: Record<string, number | boolean>;
-  feishu: {
-    app_id: string;
-    app_secret_masked: string;
-    has_secret: boolean;
-    receive_id: string;
-    receive_id_type: string;
-  };
+  thresholds: ThresholdsConfig;
+  feishu: FeishuConfigSummary;
   benchmark_groups: string[];
 }

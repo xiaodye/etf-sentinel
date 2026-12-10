@@ -1,5 +1,5 @@
 import type { GroupSummary } from "../types/api";
-import { ashareTextClass, fmtSigned } from "../lib/format";
+import { ashareTextClass, fmtSigned, getSignalVisualStyle } from "../lib/format";
 
 interface ResonanceStripProps {
   groups: GroupSummary[];
@@ -21,14 +21,13 @@ export function ResonanceStrip({
         const hasStrong = g.active_strong > 0;
         const hasWarn = g.active_warn > 0;
 
-        let borderCls = "border-border bg-surface hover:border-foreground/30";
-        if (hasStrong) {
-          borderCls =
-            "border-border border-l-2 border-l-[#dc2626] dark:border-l-[#e5484d] bg-surface";
-        } else if (hasWarn) {
-          borderCls =
-            "border-border border-l-2 border-l-[#d97706] dark:border-l-[#e5a93c] bg-surface";
-        }
+        const activeLevel = hasStrong ? "STRONG" : hasWarn ? "WARN" : "NORMAL";
+        const signalStyle = getSignalVisualStyle(activeLevel, g.direction_bias);
+
+        let borderCls =
+          activeLevel === "NORMAL"
+            ? "border-border bg-surface hover:border-foreground/30"
+            : `border-border border-l-2 ${signalStyle.leftAccentCls} bg-surface`;
         if (isSelected) {
           borderCls += " bg-surface-secondary border-foreground/40 ring-1 ring-foreground/15";
         }
@@ -48,13 +47,9 @@ export function ResonanceStrip({
                 </span>
                 <span className="font-mono text-xs text-muted">({g.etf_count})</span>
               </div>
-              {hasStrong ? (
-                <span className="shrink-0 font-mono text-xs font-medium text-[#dc2626] dark:text-[#e5484d]">
-                  共振 {g.active_strong}
-                </span>
-              ) : hasWarn ? (
-                <span className="shrink-0 font-mono text-xs font-medium text-[#d97706] dark:text-[#e5a93c]">
-                  异动 {g.active_warn}
+              {activeLevel !== "NORMAL" ? (
+                <span className={`shrink-0 font-mono text-xs font-medium ${signalStyle.textCls}`}>
+                  {hasStrong ? `共振 ${g.active_strong}` : `异动 ${g.active_warn}`}
                 </span>
               ) : null}
             </div>

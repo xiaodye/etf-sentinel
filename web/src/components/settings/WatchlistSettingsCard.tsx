@@ -1,0 +1,267 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Button, Card, Input, ListBox, Select, Switch, toast } from "@heroui/react";
+import { Plus, Save, Trash2 } from "lucide-react";
+import { sentinelApi } from "../../lib/api";
+import type { WatchlistConfigItem } from "../../types/api";
+
+interface WatchlistRow extends WatchlistConfigItem {
+  _rowId: string;
+}
+
+interface WatchlistSettingsCardProps {
+  initialWatchlist: WatchlistConfigItem[];
+  groups: string[];
+  onSaved: () => void;
+}
+
+export function WatchlistSettingsCard({
+  initialWatchlist,
+  groups,
+  onSaved,
+}: WatchlistSettingsCardProps) {
+  const rowSeqRef = useRef(0);
+  const nextRowId = () => {
+    rowSeqRef.current += 1;
+    return `wl-row-${rowSeqRef.current}`;
+  };
+
+  const [watchlist, setWatchlist] = useState<WatchlistRow[]>(() =>
+    initialWatchlist.map((item) => ({ ...item, _rowId: nextRowId() }))
+  );
+
+  useEffect(() => {
+    setWatchlist(initialWatchlist.map((item) => ({ ...item, _rowId: nextRowId() })));
+  }, [initialWatchlist]);
+
+  const saveMutation = useMutation({
+    mutationFn: (valid: WatchlistConfigItem[]) => sentinelApi.saveWatchlist(valid),
+    onSuccess: (res) => {
+      toast.success("监控标的池已保存", {
+        description: `共 ${res.count} 只宽基 ETF 已生效，实时看盘缓存已刷新`,
+      });
+      onSaved();
+    },
+    onError: (err) => {
+      toast.danger("保存标的池失败", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    },
+  });
+
+  const handleSave = () => {
+    const valid: WatchlistConfigItem[] = watchlist
+      .map(({ _rowId: _ignored, ...w }) => ({
+        ...w,
+        code: w.code.trim(),
+        name: w.name.trim() || w.code.trim(),
+      }))
+      .filter((w) => /^\d{6}$/.test(w.code));
+
+    if (!valid.length) {
+      toast.warning("校验未通过", {
+        description: "监控标的池不能为空，请至少保留一只 6 位数字代码的 ETF",
+      });
+      return;
+    }
+    saveMutation.mutate(valid);
+  };
+
+  const updateRow = <K extends keyof WatchlistConfigItem>(
+    rowId: string,
+    key: K,
+    val: WatchlistConfigItem[K]
+  ) => {
+    setWatchlist((prev) =>
+      prev.map((it) => (it._rowId === rowId ? { ...it, [key]: val } : it))
+    );
+  };
+
+  return (
+    <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">
+      <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div>
+          <span className="text-sm font-semibold text-foreground">
+            监控标的池管理（支持在线增删启停）
+          </span>
+          <p className="text-xs text-muted">
+            当前共 {watchlist.length} 只标的 · 保存后立即失效旧基线并刷新实时看盘页
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8 rounded-lg px-3 text-xs"
+            onPress={() =>
+              setWatchlist((prev) => [
+                ...prev,
+                {
+                  _rowId: nextRowId(),
+                  code: "",
+                  name: "",
+                  exchange: "SH",
+                  index_group: groups[0] || "HS300",
+                  enabled: true,
+                  weight: 1.0,
+                },
+              ])
+            }
+          >
+            <Plus className="h-3.5 w-3.5 stroke-[1.5]" />
+            <span>新增 ETF</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            className="h-8 rounded-lg px-3.5 text-xs font-medium"
+            isDisabled={saveMutation.isPending}
+            onPress={handleSave}
+          >
+            <Save className="h-3.5 w-3.5 stroke-[1.5]" />
+            <span>{saveMutation.isPending ? "保存中..." : "保存标的池"}</span>
+          </Button>
+        </div>
+      </Card.Header>
+
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-border bg-surface-secondary/60 text-muted">
+              <th className="px-4 py-2.5 font-medium">启用</th>
+              <th className="px-3 py-2.5 font-medium">6位代码</th>
+              <th className="px-3 py-2.5 font-medium">ETF 名称</th>
+              <th className="px-3 py-2.5 font-medium">交易所</th>
+              <th className="px-3 py-2.5 font-medium">共振指数分组</th>
+              <th className="px-3 py-2.5 font-medium">权重</th>
+              <th className="px-4 py-2.5 text-right font-medium">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {watchlist.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-8 text-center text-muted">
+                  标的池为空，请点击右上角「新增 ETF」（空池将被保存校验拦截）
+                </td>
+              </tr>
+            ) : (
+              watchlist.map((w, idx) => (
+                <tr key={w._rowId}>
+                  <td className="px-4 py-2">
+                    <Switch
+                      aria-label={`启用 ${w.code || idx}`}
+                      size="sm"
+                      isSelected={w.enabled}
+                      onChange={(checked) => updateRow(w._rowId, "enabled", checked)}
+                    >
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch>
+                  </td>
+                  <td className="px-3 py-2">
+                    <Input
+                      aria-label="6位代码"
+                      variant="secondary"
+                      className="h-8 w-24 font-mono text-xs"
+                      placeholder="510300"
+                      value={w.code}
+                      onChange={(e) => updateRow(w._rowId, "code", e.target.value.trim())}
+                    />
+                  </td>
+                  <td className="px-3 py-2">
+                    <Input
+                      aria-label="ETF 名称"
+                      variant="secondary"
+                      className="h-8 w-44 text-xs"
+                      placeholder="沪深300ETF"
+                      value={w.name}
+                      onChange={(e) => updateRow(w._rowId, "name", e.target.value)}
+                    />
+                  </td>
+                  <td className="px-3 py-2">
+                    <Select
+                      aria-label="交易所"
+                      className="w-32"
+                      value={w.exchange}
+                      onChange={(key) => {
+                        if (key === "SH" || key === "SZ") updateRow(w._rowId, "exchange", key);
+                      }}
+                    >
+                      <Select.Trigger className="h-8 min-h-8 rounded-lg border border-border bg-surface-secondary/50 px-2.5 text-xs">
+                        <Select.Value className="text-xs" />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="SH" textValue="SH (上交所)">
+                            SH (上交所)
+                          </ListBox.Item>
+                          <ListBox.Item id="SZ" textValue="SZ (深交所)">
+                            SZ (深交所)
+                          </ListBox.Item>
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  </td>
+                  <td className="px-3 py-2">
+                    <Select
+                      aria-label="共振指数分组"
+                      className="w-32"
+                      value={w.index_group}
+                      onChange={(key) => {
+                        if (key) updateRow(w._rowId, "index_group", String(key));
+                      }}
+                    >
+                      <Select.Trigger className="h-8 min-h-8 rounded-lg border border-border bg-surface-secondary/50 px-2.5 text-xs">
+                        <Select.Value className="text-xs" />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          {groups.map((g) => (
+                            <ListBox.Item key={g} id={g} textValue={g}>
+                              {g}
+                            </ListBox.Item>
+                          ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  </td>
+                  <td className="px-3 py-2">
+                    <Input
+                      aria-label="权重"
+                      type="number"
+                      step="0.1"
+                      variant="secondary"
+                      className="h-8 w-20 font-mono text-xs tabular-nums"
+                      value={String(w.weight)}
+                      onChange={(e) => {
+                        const num = Number(e.target.value);
+                        updateRow(w._rowId, "weight", Number.isFinite(num) ? num : 1.0);
+                      }}
+                    />
+                  </td>
+                  <td className="px-4 py-2 text-right">
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="danger-soft"
+                      className="h-8 w-8 rounded-lg"
+                      aria-label={`删除 ${w.code || idx}`}
+                      onPress={() =>
+                        setWatchlist((prev) => prev.filter((item) => item._rowId !== w._rowId))
+                      }
+                    >
+                      <Trash2 className="h-3.5 w-3.5 stroke-[1.5]" />
+                    </Button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}

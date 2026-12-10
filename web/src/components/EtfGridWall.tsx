@@ -8,17 +8,14 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
-import { ashareTextClass, fmtSigned, formatAlertBadge } from "../lib/format";
+import {
+  ashareTextClass,
+  fmtSigned,
+  formatAlertBadge,
+  getSignalVisualStyle,
+} from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
-
-export const PERIOD_OPTIONS: Array<{ key: ChartPeriod; label: string }> = [
-  { key: "intraday", label: "分时" },
-  { key: "5m", label: "5分" },
-  { key: "15m", label: "15分" },
-  { key: "60m", label: "60分" },
-  { key: "1d", label: "日K" },
-  { key: "1w", label: "周K" },
-];
+import { PeriodControls } from "./PeriodControls";
 
 interface EtfGridWallProps {
   quotes: RealtimeQuote[];
@@ -110,18 +107,8 @@ export function EtfGridWall({
   const renderSignalText = (q: RealtimeQuote) => {
     if (q.signal_level === "NORMAL") return null;
     const label = formatAlertBadge(q.signal_level, q.signal_direction);
-    if (q.signal_level === "STRONG") {
-      const colorCls =
-        q.signal_direction === "SELL"
-          ? "text-[#16a34a] dark:text-[#4cc38a]"
-          : "text-[#dc2626] dark:text-[#e5484d]";
-      return <span className={`font-mono text-xs font-medium ${colorCls}`}>{label}</span>;
-    }
-    return (
-      <span className="font-mono text-xs font-medium text-[#d97706] dark:text-[#e5a93c]">
-        {label}
-      </span>
-    );
+    const { textCls } = getSignalVisualStyle(q.signal_level, q.signal_direction);
+    return <span className={`font-mono text-xs font-medium ${textCls}`}>{label}</span>;
   };
 
   return (
@@ -129,40 +116,12 @@ export function EtfGridWall({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <ButtonGroup size="sm" variant="outline">
-            {PERIOD_OPTIONS.map((opt) => (
-              <Button
-                key={opt.key}
-                size="sm"
-                variant={period === opt.key ? "primary" : "outline"}
-                className="h-8 min-w-12 px-3 text-xs font-medium"
-                onPress={() => onChangePeriod(opt.key)}
-              >
-                {opt.label}
-              </Button>
-            ))}
-          </ButtonGroup>
-
-          {period === "1d" && (
-            <ButtonGroup size="sm" variant="outline">
-              <Button
-                size="sm"
-                variant={dailySubPane === "volume" ? "primary" : "outline"}
-                className="h-8 px-3 text-xs font-medium"
-                onPress={() => onChangeDailySubPane("volume")}
-              >
-                成交额
-              </Button>
-              <Button
-                size="sm"
-                variant={dailySubPane === "net_flow" ? "primary" : "outline"}
-                className="h-8 px-3 text-xs font-medium"
-                onPress={() => onChangeDailySubPane("net_flow")}
-              >
-                官方净申赎(亿)
-              </Button>
-            </ButtonGroup>
-          )}
+          <PeriodControls
+            period={period}
+            onChangePeriod={onChangePeriod}
+            dailySubPane={dailySubPane}
+            onChangeDailySubPane={onChangeDailySubPane}
+          />
 
           {klineLoading && <Spinner size="sm" />}
 
@@ -261,16 +220,10 @@ export function EtfGridWall({
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
-            let borderCls = "border-border hover:border-foreground/30";
-            if (q.signal_level === "STRONG") {
-              borderCls =
-                q.signal_direction === "SELL"
-                  ? "border-border border-l-2 border-l-[#16a34a] dark:border-l-[#4cc38a]"
-                  : "border-border border-l-2 border-l-[#dc2626] dark:border-l-[#e5484d]";
-            } else if (q.signal_level === "WARN") {
-              borderCls =
-                "border-border border-l-2 border-l-[#d97706] dark:border-l-[#e5a93c]";
-            }
+            const borderCls =
+              q.signal_level === "NORMAL"
+                ? "border-border hover:border-foreground/30"
+                : `border-border border-l-2 ${getSignalVisualStyle(q.signal_level, q.signal_direction).leftAccentCls}`;
 
             return (
               <Card
