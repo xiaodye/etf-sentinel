@@ -1,28 +1,38 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Card } from "@heroui/react";
-import { Bell } from "lucide-react";
+import { AlertTimeline, type AlertLevelFilter } from "../components/AlertTimeline";
+
+const VALID_LEVELS: ReadonlySet<string> = new Set(["STRONG", "WARN", "HEALTH"]);
+
+interface AlertsSearchParams {
+  level?: Exclude<AlertLevelFilter, "">;
+}
 
 export const Route = createFileRoute("/alerts")({
+  validateSearch: (search: Record<string, unknown>): AlertsSearchParams => {
+    const level =
+      typeof search.level === "string" && VALID_LEVELS.has(search.level)
+        ? (search.level as Exclude<AlertLevelFilter, "">)
+        : undefined;
+    return level ? { level } : {};
+  },
   component: AlertsTimelinePage,
 });
 
 function AlertsTimelinePage() {
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const level: AlertLevelFilter = search.level || "";
+
+  const handleChangeLevel = (next: AlertLevelFilter) => {
+    void navigate({
+      search: next ? { level: next } : {},
+      replace: true,
+    });
+  };
+
   return (
     <section className="space-y-4">
-      <div className="flex items-center gap-2">
-        <Bell className="h-5 w-5 stroke-[1.5] text-muted" />
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-foreground">
-            告警历史回放
-          </h1>
-          <p className="text-xs text-muted">
-            路由 `/alerts` 已就绪，将在分片 04 接入级别筛选时间线与官方净申赎交叉印证
-          </p>
-        </div>
-      </div>
-      <Card className="border border-border bg-surface p-6 text-sm text-muted shadow-none">
-        直接刷新本页面可正常由后端 SPA History Fallback 托管渲染。
-      </Card>
+      <AlertTimeline level={level} onChangeLevel={handleChangeLevel} />
     </section>
   );
 }
