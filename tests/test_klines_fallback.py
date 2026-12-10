@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+import app.fetchers.history as history_mod
 import app.fetchers.klines as klines_mod
 from app.fetchers.klines import fetch_single_kline_series
 from app.models import WatchlistItem
@@ -22,6 +23,8 @@ ETF_300 = WatchlistItem(
 @pytest.fixture(autouse=True)
 def _clear_kline_cache() -> None:
     klines_mod._KLINE_CACHE.clear()
+    klines_mod._EM_COOLDOWN_UNTIL = 0.0
+    history_mod._EM_HIST_COOLDOWN_UNTIL = 0.0
 
 
 @pytest.mark.asyncio

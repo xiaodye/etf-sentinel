@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -14,20 +15,26 @@ logger = logging.getLogger(__name__)
 
 EM_TRENDS_URL = "https://push2.eastmoney.com/api/qt/stock/trends2/get"
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-TX_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
-TX_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
 EM_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://quote.eastmoney.com/",
+    "Connection": "close",
 }
-TX_HEADERS = {
+TENCENT_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
+TENCENT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "Referer": "https://gu.qq.com/",
 }
+
+_EM_HIST_COOLDOWN_UNTIL: float = 0.0
+_EM_HIST_COOLDOWN_SEC: float = 180.0
 
 
 def _secid_to_market_code(secid: str) -> str:
     prefix, _, code = secid.partition(".")
-    return f"{'sh' if prefix == '1' else 'sz'}{code}"
+    mkt = "sh" if prefix == "1" else "sz"
+    return f"{mkt}{code}"
 
 
 async def _fetch_tencent_minute_bars(
@@ -35,7 +42,9 @@ async def _fetch_tencent_minute_bars(
 ) -> list[tuple[Any, ...]]:
     """腾讯当日 1 分钟分时备源（东财 trends2 断连时自动接管）"""
     mc = item.market_code
-    resp = await client.get(TX_MINUTE_URL, params={"code": mc}, headers=TX_HEADERS, timeout=10.0)
+    resp = await client.get(
+        TENCENT_MINUTE_URL, params={"code": mc}, headers=TENCENT_HEADERS, timeout=10.0
+    )
     resp.raise_for_status()
     node = (((resp.json().get("data") or {}).get(mc)) or {}).get("data") or {}
     raw_date = str(node.get("date") or "")
@@ -75,49 +84,6 @@ async def _fetch_tencent_minute_bars(
             )
         )
     return rows
-
-
-async def _fetch_tencent_daily_klines(
-    client: httpx.AsyncClient, secid: str, limit: int = 45
-) -> list[dict[str, Any]]:
-    mc = _secid_to_market_code(secid)
-    resp = await client.get(
-        TX_FQKLINE_URL,
-        params={"param": f"{mc},day,,,{limit},qfq"},
-        headers=TX_HEADERS,
-        timeout=10.0,
-    )
-    resp.raise_for_status()
-    node = ((resp.json().get("data") or {}).get(mc)) or {}
-    raw_rows = node.get("qfqday") or node.get("day") or []
-    out: list[dict[str, Any]] = []
-    prev_close: float | None = None
-    for row in raw_rows:
-        if not isinstance(row, list) or len(row) < 6:
-            continue
-        open_p = float(row[1])
-        close_p = float(row[2])
-        high_p = float(row[3])
-        low_p = float(row[4])
-        vol_lots = float(row[5])
-        amt_yuan = vol_lots * 100.0 * close_p
-        base = prev_close if (prev_close and prev_close > 0) else open_p
-        pct_chg = round((close_p - base) / base * 100.0, 2) if base > 0 else 0.0
-        prev_close = close_p
-        out.append(
-            {
-                "trade_date": str(row[0]),
-                "open": open_p,
-                "close": close_p,
-                "high": high_p,
-                "low": low_p,
-                "volume": vol_lots * 100.0,
-                "amount": amt_yuan,
-                "turnover_yi": round(amt_yuan / 1e8, 2),
-                "pct_chg": pct_chg,
-            }
-        )
-    return out
 
 
 async def fetch_5day_minute_bars(
@@ -161,7 +127,9 @@ async def fetch_5day_minute_bars(
         if rows:
             return rows
     except Exception as e:
-        logger.warning("Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e)
+        logger.warning(
+            "Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e
+        )
 
     return await _fetch_tencent_minute_bars(client, item)
 
@@ -169,44 +137,95 @@ async def fetch_5day_minute_bars(
 async def fetch_daily_klines(
     client: httpx.AsyncClient, secid: str, limit: int = 45
 ) -> list[dict[str, Any]]:
-    """拉取日 K 线：东财为主，断连时自动降级腾讯"""
-    params = {
-        "secid": secid,
-        "fields1": "f1,f2,f3,f4,f5,f6",
-        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59",
-        "klt": "101",
-        "fqt": "0",
-        "lmt": str(limit),
-        "end": "20500101",
-    }
-    try:
-        resp = await client.get(EM_KLINE_URL, params=params, headers=EM_HEADERS, timeout=10.0)
-        resp.raise_for_status()
-        klines = ((resp.json().get("data") or {}).get("klines")) or []
-        out: list[dict[str, Any]] = []
-        for line in klines:
-            p = line.split(",")
-            if len(p) < 9:
-                continue
-            out.append(
-                {
-                    "trade_date": p[0],
-                    "open": float(p[1]),
-                    "close": float(p[2]),
-                    "high": float(p[3]),
-                    "low": float(p[4]),
-                    "volume": float(p[5]) * 100.0,
-                    "amount": float(p[6]),
-                    "turnover_yi": round(float(p[6]) / 1e8, 2),
-                    "pct_chg": float(p[8]),
-                }
-            )
-        if out:
-            return out
-    except Exception as e:
-        logger.warning("Eastmoney daily kline failed for %s, falling back to Tencent: %s", secid, e)
+    """拉取日 K 线：日期、开、收、高、低、成交量、成交额、涨跌幅（东财优先，失败回退腾讯）"""
+    global _EM_HIST_COOLDOWN_UNTIL
 
-    return await _fetch_tencent_daily_klines(client, secid, limit=limit)
+    if time.time() >= _EM_HIST_COOLDOWN_UNTIL:
+        params = {
+            "secid": secid,
+            "fields1": "f1,f2,f3,f4,f5,f6",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59",
+            "klt": "101",
+            "fqt": "0",
+            "lmt": str(limit),
+            "end": "20500101",
+        }
+        try:
+            resp = await client.get(EM_KLINE_URL, params=params, headers=EM_HEADERS, timeout=4.5)
+            resp.raise_for_status()
+            klines = ((resp.json().get("data") or {}).get("klines")) or []
+            out: list[dict[str, Any]] = []
+            for line in klines:
+                p = line.split(",")
+                if len(p) < 9:
+                    continue
+                out.append(
+                    {
+                        "trade_date": p[0],
+                        "open": float(p[1]),
+                        "close": float(p[2]),
+                        "high": float(p[3]),
+                        "low": float(p[4]),
+                        "volume": float(p[5]) * 100.0,
+                        "amount": float(p[6]),
+                        "turnover_yi": round(float(p[6]) / 1e8, 2),
+                        "pct_chg": float(p[8]),
+                    }
+                )
+            if out:
+                return out
+            _EM_HIST_COOLDOWN_UNTIL = time.time() + _EM_HIST_COOLDOWN_SEC
+        except Exception as e:
+            _EM_HIST_COOLDOWN_UNTIL = time.time() + _EM_HIST_COOLDOWN_SEC
+            logger.warning("Eastmoney daily klines failed for %s: %s, falling back to Tencent", secid, e)
+
+    market_code = _secid_to_market_code(secid)
+    resp = await client.get(
+        TENCENT_FQKLINE_URL,
+        params={"param": f"{market_code},day,,,{limit}"},
+        headers=TENCENT_HEADERS,
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    stock_data = (resp.json().get("data") or {}).get(market_code) or {}
+    rows = stock_data.get("day") or stock_data.get("qfqday") or []
+    prev_close: float | None = None
+    if stock_data.get("prec") is not None:
+        try:
+            prev_close = float(stock_data["prec"])
+        except (TypeError, ValueError):
+            prev_close = None
+
+    out = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            open_p = float(row[1])
+            close_p = float(row[2])
+            high_p = float(row[3])
+            low_p = float(row[4])
+            vol_lots = float(row[5])
+        except (TypeError, ValueError):
+            continue
+        amt_yuan = vol_lots * 100.0 * ((high_p + low_p + close_p) / 3.0)
+        base = prev_close if (prev_close is not None and prev_close > 0) else open_p
+        pct_chg = round((close_p - base) / base * 100.0, 2) if base > 0 else 0.0
+        out.append(
+            {
+                "trade_date": str(row[0])[:10],
+                "open": open_p,
+                "close": close_p,
+                "high": high_p,
+                "low": low_p,
+                "volume": vol_lots * 100.0,
+                "amount": amt_yuan,
+                "turnover_yi": round(amt_yuan / 1e8, 2),
+                "pct_chg": pct_chg,
+            }
+        )
+        prev_close = close_p
+    return out
 
 
 async def backfill_minute_baselines(db: Database, watchlist: list[WatchlistItem]) -> int:
