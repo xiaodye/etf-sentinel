@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, ButtonGroup, Modal, Spinner } from "@heroui/react";
+import { Button, Modal, Spinner } from "@heroui/react";
 import { sentinelApi } from "../lib/api";
 import type {
   ChartPeriod,
@@ -10,8 +10,8 @@ import type {
   RealtimeQuote,
 } from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
-import { PERIOD_OPTIONS } from "./EtfGridWall";
 import { IntradayMiniChart } from "./IntradayMiniChart";
+import { PeriodControls } from "./PeriodControls";
 
 interface ChartDetailModalProps {
   isOpen: boolean;
@@ -124,40 +124,13 @@ export function ChartDetailModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <ButtonGroup size="sm" variant="outline">
-                {PERIOD_OPTIONS.map((opt) => (
-                  <Button
-                    key={opt.key}
-                    size="sm"
-                    variant={modalPeriod === opt.key ? "primary" : "outline"}
-                    className="h-8 min-w-11 px-2.5 text-xs font-medium"
-                    onPress={() => setModalPeriod(opt.key)}
-                  >
-                    {opt.label}
-                  </Button>
-                ))}
-              </ButtonGroup>
-
-              {modalPeriod === "1d" && (
-                <ButtonGroup size="sm" variant="outline">
-                  <Button
-                    size="sm"
-                    variant={subPane === "volume" ? "primary" : "outline"}
-                    className="h-8 px-2.5 text-xs font-medium"
-                    onPress={() => setSubPane("volume")}
-                  >
-                    成交额
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={subPane === "net_flow" ? "primary" : "outline"}
-                    className="h-8 px-2.5 text-xs font-medium"
-                    onPress={() => setSubPane("net_flow")}
-                  >
-                    官方净申赎(亿)
-                  </Button>
-                </ButtonGroup>
-              )}
+              <PeriodControls
+                period={modalPeriod}
+                onChangePeriod={setModalPeriod}
+                dailySubPane={subPane}
+                onChangeDailySubPane={setSubPane}
+                compact
+              />
             </div>
           </Modal.Header>
 

@@ -5,7 +5,7 @@ import { ChartDetailModal } from "../components/ChartDetailModal";
 import { EtfGridWall } from "../components/EtfGridWall";
 import { ResonanceStrip } from "../components/ResonanceStrip";
 import { sentinelApi } from "../lib/api";
-import { useSseStatus } from "../lib/sse";
+import { useLiveQuery, useSseStatus } from "../lib/sse";
 import { useTheme } from "../lib/theme";
 import type { ChartPeriod, DailySubPane, RealtimeQuote } from "../types/api";
 
@@ -78,11 +78,7 @@ function LiveDashboardPage() {
     isLoading: liveLoading,
     isError: liveError,
     error,
-  } = useQuery({
-    queryKey: ["live"],
-    queryFn: () => sentinelApi.getLive(false),
-    refetchInterval: isFallbackPolling ? 8_000 : false,
-  });
+  } = useLiveQuery();
 
   const { data: intradayBatch } = useQuery({
     queryKey: ["intraday-batch"],

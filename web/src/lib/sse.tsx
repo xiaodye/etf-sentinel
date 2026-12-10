@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@heroui/react";
+import { sentinelApi } from "./api";
+import { getSignalVisualStyle } from "./format";
 import type { AlertItem, HealthResponse, LiveResponse } from "../types/api";
 
 export type SseConnectionState = "connecting" | "connected" | "fallback";
@@ -118,18 +120,18 @@ export function SseProvider({ children }: { children: ReactNode }) {
         try {
           const alert = JSON.parse(ev.data) as AlertItem;
           void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+
+          const live = queryClient.getQueryData<LiveResponse>(["live"]);
+          const health = queryClient.getQueryData<HealthResponse>(["health"]);
+          const isMuted =
+            alert.push_error === "muted" ||
+            (alert.level !== "HEALTH" && Boolean(live?.muted ?? health?.muted));
+          if (isMuted) return;
+
           const description = alert.summary ? alert.summary.slice(0, 140) : undefined;
-          if (alert.level === "STRONG") {
-            if (alert.direction === "SELL") {
-              toast.success(alert.title, { description, timeout: 8000 });
-            } else {
-              toast.danger(alert.title, { description, timeout: 8000 });
-            }
-          } else if (alert.level === "WARN") {
-            toast.warning(alert.title, { description, timeout: 6000 });
-          } else {
-            toast.info(alert.title, { description, timeout: 6000 });
-          }
+          const style = getSignalVisualStyle(alert.level, alert.direction);
+          const timeout = alert.level === "STRONG" ? 8000 : 6000;
+          toast[style.toastKind](alert.title, { description, timeout });
         } catch {
           // ignore malformed alert frame
         }
@@ -180,4 +182,13 @@ export function SseProvider({ children }: { children: ReactNode }) {
 
 export function useSseStatus(): SseContextValue {
   return useContext(SseContext);
+}
+
+export function useLiveQuery() {
+  const { isFallbackPolling } = useSseStatus();
+  return useQuery({
+    queryKey: ["live"],
+    queryFn: () => sentinelApi.getLive(false),
+    refetchInterval: isFallbackPolling ? 8_000 : false,
+  });
 }

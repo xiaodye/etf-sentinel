@@ -4,15 +4,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Spinner, toast } from "@heroui/react";
 import { DatabaseBackup, FileBarChart2, RefreshCw, Send } from "lucide-react";
 import { sentinelApi } from "../lib/api";
+import { CHART_MONO_FONT, getChartPalette } from "../lib/chartTheme";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import { useTriggerReport } from "../lib/useTriggerReport";
 
 interface ShareFlowPanelProps {
   isDark: boolean;
 }
-
-const MONO_FONT =
-  '"JetBrains Mono", "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace';
 
 export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const queryClient = useQueryClient();
@@ -67,13 +65,17 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
     if (!inst) return;
     const daily = data?.daily || [];
 
-    const upColor = isDark ? "#e5484d" : "#dc2626";
-    const downColor = isDark ? "#4cc38a" : "#16a34a";
-    const labelColor = isDark ? "#85858b" : "#737373";
-    const splitColor = isDark ? "rgba(237, 237, 237, 0.08)" : "rgba(23, 23, 23, 0.08)";
-    const tooltipBg = isDark ? "#19191b" : "#ffffff";
-    const tooltipBorder = isDark ? "rgba(237, 237, 237, 0.14)" : "rgba(23, 23, 23, 0.12)";
-    const tooltipText = isDark ? "#ededed" : "#171717";
+    const {
+      upColor,
+      downColor,
+      vwapColor,
+      accentBlue,
+      axisLabelColor: labelColor,
+      splitLineColor: splitColor,
+      tooltipBg,
+      tooltipBorder,
+      tooltipText,
+    } = getChartPalette(isDark);
 
     inst.setOption(
       {
@@ -84,7 +86,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
           confine: true,
           backgroundColor: tooltipBg,
           borderColor: tooltipBorder,
-          textStyle: { color: tooltipText, fontSize: 12, fontFamily: MONO_FONT },
+          textStyle: { color: tooltipText, fontSize: 12, fontFamily: CHART_MONO_FONT },
         },
         legend: {
           data: ["每日官方净申赎(亿)", "区间累计净流(亿)", "沪深300指数"],
@@ -95,7 +97,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
         xAxis: {
           type: "category",
           data: daily.map((d) => d.trade_date),
-          axisLabel: { color: labelColor, fontSize: 11, fontFamily: MONO_FONT },
+          axisLabel: { color: labelColor, fontSize: 11, fontFamily: CHART_MONO_FONT },
           axisLine: { lineStyle: { color: splitColor } },
         },
         yAxis: [
@@ -103,7 +105,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             type: "value",
             name: "亿元",
             nameTextStyle: { color: labelColor, fontSize: 11 },
-            axisLabel: { color: labelColor, fontFamily: MONO_FONT, fontSize: 11 },
+            axisLabel: { color: labelColor, fontFamily: CHART_MONO_FONT, fontSize: 11 },
             splitLine: { lineStyle: { color: splitColor, type: "dashed" } },
           },
           {
@@ -111,7 +113,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             name: "沪深300",
             nameTextStyle: { color: labelColor, fontSize: 11 },
             scale: true,
-            axisLabel: { color: labelColor, fontFamily: MONO_FONT, fontSize: 11 },
+            axisLabel: { color: labelColor, fontFamily: CHART_MONO_FONT, fontSize: 11 },
             splitLine: { show: false },
           },
         ],
@@ -134,7 +136,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             type: "line",
             smooth: true,
             symbol: "none",
-            lineStyle: { color: isDark ? "#60a5fa" : "#2563eb", width: 2.2 },
+            lineStyle: { color: accentBlue, width: 2.2 },
             data: daily.map((d) => d.cumulative_flow_yi),
           },
           {
@@ -143,13 +145,14 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             yAxisIndex: 1,
             smooth: true,
             symbol: "none",
-            lineStyle: { color: isDark ? "#e5a93c" : "#d97706", width: 2, type: "dashed" },
+            lineStyle: { color: vwapColor, width: 2, type: "dashed" },
             data: daily.map((d) => d.hs300_close ?? null),
           },
         ],
       },
       true
     );
+    inst.resize();
   }, [data, isDark]);
 
   const daily = data?.daily || [];
@@ -265,14 +268,15 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
           </div>
         </Card.Header>
         <Card.Content className="p-2">
-          {daily.length === 0 && !isLoading ? (
-            <div className="flex h-[390px] flex-col items-center justify-center gap-2 text-sm text-muted">
-              <span>暂无交易所官方份额历史记录</span>
-              <span className="text-xs">点击右上角「同步交易所官方份额」即可立即拉取</span>
-            </div>
-          ) : (
-            <div ref={chartElRef} className="h-[390px] w-full" />
-          )}
+          <div className="relative h-[390px] w-full">
+            <div ref={chartElRef} className="h-full w-full" />
+            {daily.length === 0 && !isLoading && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface text-sm text-muted">
+                <span>暂无交易所官方份额历史记录</span>
+                <span className="text-xs">点击右上角「同步交易所官方份额」即可立即拉取</span>
+              </div>
+            )}
+          </div>
         </Card.Content>
       </Card>
 

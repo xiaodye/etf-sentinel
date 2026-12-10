@@ -8,6 +8,7 @@ import type {
   KlineSeries,
   LiveResponse,
   SharesHistoryResponse,
+  ThresholdsConfig,
   WatchlistConfigItem,
 } from "../types/api";
 
@@ -44,7 +45,7 @@ export const sentinelApi = {
       `/api/alerts?limit=${limit}${level ? `&level=${level}` : ""}`
     ),
   getConfig: () => request<AppConfigResponse>("/api/config"),
-  saveThresholds: (payload: Record<string, number | boolean>) =>
+  saveThresholds: (payload: Partial<ThresholdsConfig>) =>
     request<{ ok: boolean }>("/api/config/thresholds", {
       method: "PUT",
       body: JSON.stringify(payload),

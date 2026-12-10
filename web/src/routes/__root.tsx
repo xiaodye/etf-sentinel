@@ -15,7 +15,7 @@ import {
 import { Toast, toast } from "@heroui/react";
 import { TopNavbar } from "../components/TopNavbar";
 import { sentinelApi } from "../lib/api";
-import { SseProvider, useSseStatus } from "../lib/sse";
+import { SseProvider, useLiveQuery, useSseStatus } from "../lib/sse";
 import { THEME_INIT_SCRIPT, ThemeProvider } from "../lib/theme";
 import "../index.css";
 
@@ -47,11 +47,7 @@ function AppShell() {
   const { status: sseStatus, isFallbackPolling } = useSseStatus();
   const [refreshing, setRefreshing] = useState(false);
 
-  const { data: live } = useQuery({
-    queryKey: ["live"],
-    queryFn: () => sentinelApi.getLive(false),
-    refetchInterval: isFallbackPolling ? 8_000 : false,
-  });
+  const { data: live } = useLiveQuery();
 
   const { data: health } = useQuery({
     queryKey: ["health"],

@@ -5,8 +5,8 @@ import json
 import httpx
 import pytest
 
-import app.fetchers.history as history_mod
 import app.fetchers.klines as klines_mod
+from app.fetchers._sources import reset_eastmoney_kline_cooldown
 from app.fetchers.klines import fetch_single_kline_series
 from app.models import WatchlistItem
 
@@ -23,8 +23,7 @@ ETF_300 = WatchlistItem(
 @pytest.fixture(autouse=True)
 def _clear_kline_cache() -> None:
     klines_mod._KLINE_CACHE.clear()
-    klines_mod._EM_COOLDOWN_UNTIL = 0.0
-    history_mod._EM_HIST_COOLDOWN_UNTIL = 0.0
+    reset_eastmoney_kline_cooldown()
 
 
 @pytest.mark.asyncio
@@ -160,3 +159,38 @@ async def test_history_minute_and_daily_fall_back_to_tencent() -> None:
     assert day_rows[1]["trade_date"] == "2026-12-10"
     assert day_rows[1]["close"] == 4016.95
     assert day_rows[1]["pct_chg"] == pytest.approx(0.55, abs=0.02)
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_circuit_breaker_shared_between_klines_and_history() -> None:
+    """东财在 klines 熔断后，history.fetch_daily_klines 应直接跳过东财走腾讯"""
+    from app.fetchers.history import fetch_daily_klines
+
+    em_hits = 0
+    tx_day = {
+        "data": {
+            "sh510300": {
+                "qfqday": [["2026-12-10", "4.060", "4.120", "4.140", "4.055", "2000000"]]
+            },
+            "sh000300": {
+                "day": [["2026-12-10", "4000.0", "4016.95", "4020.0", "3990.0", "120000"]]
+            },
+        }
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal em_hits
+        if "eastmoney" in request.url.host:
+            em_hits += 1
+            raise httpx.RemoteProtocolError("Server disconnected")
+        if "gtimg" in request.url.host:
+            return httpx.Response(200, content=json.dumps(tx_day).encode("utf-8"))
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        bars = await fetch_single_kline_series(client, ETF_300, period="1d", limit=10)
+        day_rows = await fetch_daily_klines(client, "1.000300", limit=10)
+
+    assert len(bars) == 1
+    assert len(day_rows) == 1
+    assert em_hits == 1

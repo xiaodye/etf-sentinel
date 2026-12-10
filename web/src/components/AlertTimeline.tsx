@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, ButtonGroup, Card, Chip, Spinner } from "@heroui/react";
 import { Bell, CheckCircle2, RefreshCw, ShieldAlert } from "lucide-react";
 import { sentinelApi } from "../lib/api";
-import { ashareTextClass, fmtSigned } from "../lib/format";
+import { ashareTextClass, fmtSigned, getSignalVisualStyle } from "../lib/format";
 
 export type AlertLevelFilter = "" | "STRONG" | "WARN" | "HEALTH";
 
@@ -92,34 +92,18 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
         ) : (
           <div className="space-y-3">
             {alerts.map((a) => {
-              let leftAccent = "border-l-border";
-              let chipColor: "danger" | "success" | "warning" | "default" = "default";
-              if (a.level === "STRONG") {
-                if (a.direction === "SELL") {
-                  leftAccent = "border-l-[#16a34a] dark:border-l-[#4cc38a]";
-                  chipColor = "success";
-                } else {
-                  leftAccent = "border-l-[#dc2626] dark:border-l-[#e5484d]";
-                  chipColor = "danger";
-                }
-              } else if (a.level === "WARN") {
-                leftAccent = "border-l-[#d97706] dark:border-l-[#e5a93c]";
-                chipColor = "warning";
-              } else {
-                leftAccent = "border-l-foreground/40";
-                chipColor = "default";
-              }
+              const style = getSignalVisualStyle(a.level, a.direction);
 
               return (
                 <div
                   key={a.id}
-                  className={`rounded-xl border border-border border-l-4 bg-surface-secondary/40 p-3.5 ${leftAccent}`}
+                  className={`rounded-xl border border-border border-l-4 bg-surface-secondary/40 p-3.5 ${style.leftAccentCls}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <Chip
                         size="sm"
-                        color={chipColor}
+                        color={style.chipColor}
                         variant="soft"
                         className="h-5 px-2 font-mono text-[11px] font-semibold"
                       >

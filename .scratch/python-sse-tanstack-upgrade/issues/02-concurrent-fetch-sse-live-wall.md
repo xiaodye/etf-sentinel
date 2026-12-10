@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: `uv` 工程化底座与 TanStack Start + HeroUI v3 骨架（Tracer Bullet）
 
-**Status:** pr-opened
+**Status:** merged
 
 - [x] 后端实时行情采集改为东财与腾讯并发执行，通过外网 HTTP 传输接缝测试覆盖并发合并、东财故障切换腾讯、双源失败降级新浪及 GBK 解码。
 - [x] 新增 `GET /api/stream` SSE 实时流端点，携带禁止代理缓冲响应头与 25 秒心跳，支持多标签页并发订阅与慢客户端非阻塞丢弃旧快照保护；每轮盘中轮询完成推送快照事件，产生新告警时即时推送告警事件，并配套流式集成测试。
