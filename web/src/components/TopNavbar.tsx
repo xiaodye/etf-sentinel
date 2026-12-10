@@ -5,20 +5,29 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BellOff,
+  BellRing,
   Database,
   Monitor,
   Moon,
+  Radio,
   RefreshCw,
   Settings,
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import type { HealthResponse } from "../types/api";
+import type { BenchmarkQuote, HealthResponse, LiveResponse } from "../types/api";
+import { ashareTextClass, fmtSigned } from "../lib/format";
+import type { SseConnectionState } from "../lib/sse";
 import { useTheme, type ThemeMode } from "../lib/theme";
 
 interface TopNavbarProps {
+  live?: LiveResponse;
   health?: HealthResponse;
+  sseStatus: SseConnectionState;
   isFetching?: boolean;
+  isMuting?: boolean;
+  onToggleMute?: () => void;
   onRefresh?: () => void;
 }
 
@@ -29,7 +38,26 @@ const NAV_ITEMS = [
   { to: "/settings", label: "系统配置", icon: Settings },
 ] as const;
 
-export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarProps) {
+const BENCH_ORDER = [
+  "SSE",
+  "HS300",
+  "SSE50",
+  "CSI500",
+  "CSI1000",
+  "CHINEXT",
+  "STAR50",
+  "A500",
+] as const;
+
+export function TopNavbar({
+  live,
+  health,
+  sseStatus,
+  isFetching = false,
+  isMuting = false,
+  onToggleMute,
+  onRefresh,
+}: TopNavbarProps) {
   const { themeMode, isDark, setThemeMode } = useTheme();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [mounted, setMounted] = useState(false);
@@ -38,12 +66,19 @@ export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarPr
     setMounted(true);
   }, []);
 
-  const marketStatus = health?.market_status || "连接中...";
-  const source = health?.source || "--";
-  const lastPollAt = health?.last_poll_at || health?.now || "";
-  const backfillStatus = health?.backfill_status || "";
-  const feishuConfigured = Boolean(health?.feishu_configured);
+  const marketStatus = live?.market_status || health?.market_status || "连接中...";
+  const source = live?.source || health?.source || "--";
+  const lastPollAt = live?.last_poll_at || health?.last_poll_at || live?.now || health?.now || "";
+  const backfillStatus = live?.backfill_status || health?.backfill_status || "";
+  const feishuConfigured = Boolean(live?.feishu_configured ?? health?.feishu_configured);
+  const muted = Boolean(live?.muted ?? health?.muted);
+  const benchmarks: Record<string, BenchmarkQuote> = live?.benchmarks || {};
   const isTrading = marketStatus.includes("交易中") || marketStatus.includes("竞价");
+
+  const benchEntries = BENCH_ORDER.map((key) => ({ key, data: benchmarks[key] })).filter(
+    (entry): entry is { key: (typeof BENCH_ORDER)[number]; data: BenchmarkQuote } =>
+      Boolean(entry.data)
+  );
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border bg-background/90 backdrop-blur-md">
@@ -85,6 +120,27 @@ export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarPr
                 </span>
                 <span>{marketStatus}</span>
               </Chip>
+              <Chip
+                size="sm"
+                variant="soft"
+                color={
+                  sseStatus === "connected"
+                    ? "success"
+                    : sseStatus === "fallback"
+                      ? "warning"
+                      : "default"
+                }
+                className="hidden sm:inline-flex h-5 gap-1 px-2 font-mono text-[11px] font-normal"
+              >
+                <Radio className="h-3 w-3 stroke-[1.75]" />
+                <span>
+                  {sseStatus === "connected"
+                    ? "SSE 实时"
+                    : sseStatus === "fallback"
+                      ? "轮询兜底"
+                      : "连接中"}
+                </span>
+              </Chip>
             </div>
             <p className="truncate text-xs text-muted tabular-nums">
               数据源 {source} · 更新 {lastPollAt ? lastPollAt.slice(11) : "--"}
@@ -115,14 +171,14 @@ export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarPr
           })}
         </nav>
 
-        {/* Right Status & Theme Controls */}
+        {/* Right Controls */}
         <div className="flex items-center gap-2">
           {backfillStatus && (
             <Chip
               size="sm"
               variant="soft"
               color={backfillStatus === "running" ? "warning" : "default"}
-              className="hidden lg:inline-flex h-7 gap-1.5 px-2.5 text-xs font-mono"
+              className="hidden lg:inline-flex h-7 gap-1.5 px-2.5 font-mono text-xs"
             >
               <Database className="h-3.5 w-3.5 stroke-[1.5]" />
               <span>
@@ -141,9 +197,31 @@ export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarPr
               <span>{feishuConfigured ? "飞书已连通" : "待配飞书密钥"}</span>
             </Tooltip.Trigger>
             <Tooltip.Content>
-              当前活跃数据源: {source || "检测中"} · 后端状态: {health?.status || "连接中"}
+              活跃数据源: {source} · 通道: {sseStatus === "connected" ? "SSE 推送" : "轮询兜底"}
             </Tooltip.Content>
           </Tooltip>
+
+          {onToggleMute && (
+            <Tooltip delay={200}>
+              <Button
+                size="sm"
+                variant={muted ? "danger-soft" : "outline"}
+                className="h-8 rounded-lg px-2.5 text-xs font-normal"
+                isDisabled={isMuting}
+                onPress={onToggleMute}
+              >
+                {muted ? (
+                  <BellOff className="h-3.5 w-3.5 stroke-[1.5]" />
+                ) : (
+                  <BellRing className="h-3.5 w-3.5 stroke-[1.5] text-muted" />
+                )}
+                <span>{muted ? "静音中" : "静音 30 分"}</span>
+              </Button>
+              <Tooltip.Content>
+                {muted ? "点击恢复盘中飞书推送" : "盘中临时静音 30 分钟"}
+              </Tooltip.Content>
+            </Tooltip>
+          )}
 
           <Dropdown>
             <Button
@@ -213,6 +291,28 @@ export function TopNavbar({ health, isFetching = false, onRefresh }: TopNavbarPr
           )}
         </div>
       </div>
+
+      {/* 8 Benchmark Indices Ticker Strip */}
+      {benchEntries.length > 0 && (
+        <div className="border-t border-border/70 bg-surface/60">
+          <div className="mx-auto flex max-w-[1600px] items-center gap-2 overflow-x-auto px-4 py-1.5 sm:px-6">
+            {benchEntries.map(({ key, data }) => (
+              <div
+                key={key}
+                className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/80 bg-surface px-2.5 py-1 text-xs tabular-nums"
+              >
+                <span className="text-muted">{data.name}</span>
+                <span className="font-mono font-medium text-foreground">
+                  {Number(data.price || 0).toFixed(2)}
+                </span>
+                <span className={`font-mono font-medium ${ashareTextClass(data.pct_chg)}`}>
+                  {fmtSigned(data.pct_chg, 2, "%")}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </header>
   );
 }

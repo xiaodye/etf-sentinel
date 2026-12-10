@@ -13,9 +13,10 @@ from app.calendar_cn import (
     is_continuous_trading,
     is_trading_day,
     is_trading_time,
+    market_status_label,
     now_cn,
 )
-from app.config import settings
+from app.config import BENCHMARK_INDICES, settings
 from app.db import Database
 from app.engine.detector import AnomalyDetector
 from app.engine.reports import build_close_report_card, build_preopen_share_report_card
@@ -24,6 +25,7 @@ from app.fetchers.realtime import fetch_realtime_quotes
 from app.fetchers.shares import sync_official_shares
 from app.models import AlertRecord, WatchlistItem
 from app.notifier.feishu import FeishuNotifier
+from app.sse import SSEBroadcaster
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +38,57 @@ class SentinelService:
         self.detector = AnomalyDetector(db)
         self.notifier = FeishuNotifier(db)
         self.scheduler = AsyncIOScheduler(timezone=SH_TZ)
+        self.broadcaster = SSEBroadcaster()
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
+
+    def build_live_snapshot(self) -> dict[str, Any]:
+        quotes = [q.model_dump() for q in self.detector.latest_quotes]
+        groups: dict[str, dict[str, Any]] = {}
+        for q in quotes:
+            g = q["index_group"]
+            entry = groups.setdefault(
+                g,
+                {
+                    "group": g,
+                    "benchmark_name": (BENCHMARK_INDICES.get(g) or {}).get("name", g),
+                    "benchmark_pct": q["benchmark_pct"],
+                    "etf_count": 0,
+                    "active_warn": 0,
+                    "active_strong": 0,
+                    "total_amount_yi": 0.0,
+                    "total_main_yi": 0.0,
+                    "direction_bias": "NEUTRAL",
+                },
+            )
+            entry["etf_count"] += 1
+            entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
+            entry["total_main_yi"] = round(entry["total_main_yi"] + q["main_net_inflow"] / 1e8, 2)
+            if q["signal_level"] == "WARN":
+                entry["active_warn"] += 1
+            elif q["signal_level"] == "STRONG":
+                entry["active_strong"] += 1
+
+        for entry in groups.values():
+            if entry["total_main_yi"] > 1.0:
+                entry["direction_bias"] = "BUY"
+            elif entry["total_main_yi"] < -1.0:
+                entry["direction_bias"] = "SELL"
+
+        return {
+            "now": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+            "market_status": market_status_label(),
+            "source": self.detector.latest_source,
+            "last_poll_at": self.detector.last_poll_at,
+            "muted": self.detector.is_muted(),
+            "mute_state": self.db.get_config("mute_state", {}),
+            "feishu_configured": self.notifier.is_configured(),
+            "backfill_status": self.backfill_status,
+            "benchmarks": self.detector.latest_benchmarks,
+            "groups": list(groups.values()),
+            "quotes": quotes,
+        }
 
     def get_watchlist_models(self) -> list[WatchlistItem]:
         return [WatchlistItem(**w) for w in self.db.get_watchlist()]
@@ -116,6 +166,7 @@ class SentinelService:
             record_minute_bars=is_continuous_trading(now),
             evaluate_alerts=evaluate_alerts,
         )
+        self.broadcaster.publish("snapshot", self.build_live_snapshot())
         return alerts
 
     async def poll_once(self) -> None:
@@ -143,7 +194,9 @@ class SentinelService:
                 )
                 ok, err = await self.notifier.send_alert(rec)
                 rec.pushed, rec.push_error = ok, err
-                self.db.insert_alert(rec.model_dump())
+                alert_id = self.db.insert_alert(rec.model_dump())
+                rec.id = alert_id
+                self.broadcaster.publish("alert", rec.model_dump())
 
             self.detector.consecutive_errors = 0
 
@@ -165,7 +218,9 @@ class SentinelService:
                 else:
                     al.pushed = False
                     al.push_error = "push_disabled_or_unconfigured"
-                self.db.insert_alert(al.model_dump())
+                alert_id = self.db.insert_alert(al.model_dump())
+                al.id = alert_id
+                self.broadcaster.publish("alert", al.model_dump())
         except Exception as e:
             self.detector.consecutive_errors += 1
             logger.error("Poll error (#%d): %s", self.detector.consecutive_errors, e)
@@ -188,7 +243,9 @@ class SentinelService:
                 if self.notifier.is_configured():
                     ok, err = await self.notifier.send_alert(hl)
                     hl.pushed, hl.push_error = ok, err
-                self.db.insert_alert(hl.model_dump())
+                alert_id = self.db.insert_alert(hl.model_dump())
+                hl.id = alert_id
+                self.broadcaster.publish("alert", hl.model_dump())
         finally:
             self._poll_running = False
 
@@ -247,4 +304,5 @@ class SentinelService:
             until = now_cn() + timedelta(minutes=minutes)
             state = {"muted_until": until.isoformat()}
         self.db.set_config("mute_state", state)
+        self.broadcaster.publish("snapshot", self.build_live_snapshot())
         return state

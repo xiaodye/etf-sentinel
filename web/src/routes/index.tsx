@@ -1,95 +1,131 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Card, Chip } from "@heroui/react";
-import { Activity, Database, Radio, ShieldCheck } from "lucide-react";
+import { Card, Spinner } from "@heroui/react";
+import { ChartDetailModal } from "../components/ChartDetailModal";
+import { EtfGridWall } from "../components/EtfGridWall";
+import { ResonanceStrip } from "../components/ResonanceStrip";
 import { sentinelApi } from "../lib/api";
+import { useSseStatus } from "../lib/sse";
+import { useTheme } from "../lib/theme";
+import type { RealtimeQuote } from "../types/api";
+
+export interface LiveSearchParams {
+  group?: string;
+  code?: string;
+}
 
 export const Route = createFileRoute("/")({
+  validateSearch: (search: Record<string, unknown>): LiveSearchParams => {
+    const group =
+      typeof search.group === "string" && search.group.trim() && search.group !== "ALL"
+        ? search.group.trim()
+        : undefined;
+    const rawCode = search.code;
+    const code =
+      (typeof rawCode === "string" || typeof rawCode === "number") &&
+      String(rawCode).trim()
+        ? String(rawCode).trim()
+        : undefined;
+    return {
+      ...(group ? { group } : {}),
+      ...(code ? { code } : {}),
+    };
+  },
   component: LiveDashboardPage,
 });
 
 function LiveDashboardPage() {
-  const { data: health, isLoading, isError, error } = useQuery({
-    queryKey: ["health"],
-    queryFn: sentinelApi.getHealth,
-    refetchInterval: 15_000,
+  const { isDark } = useTheme();
+  const { isFallbackPolling } = useSseStatus();
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+
+  const selectedGroup = search.group || "ALL";
+  const detailCode = search.code || null;
+
+  const {
+    data: live,
+    isLoading: liveLoading,
+    isError: liveError,
+    error,
+  } = useQuery({
+    queryKey: ["live"],
+    queryFn: () => sentinelApi.getLive(false),
+    refetchInterval: isFallbackPolling ? 8_000 : false,
   });
+
+  const { data: intradayBatch } = useQuery({
+    queryKey: ["intraday-batch"],
+    queryFn: sentinelApi.getIntradayBatch,
+    refetchInterval: isFallbackPolling ? 12_000 : 20_000,
+  });
+
+  const intradayMap = intradayBatch?.items || {};
+
+  const handleSelectGroup = (grp: string) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        group: grp === "ALL" ? undefined : grp,
+      }),
+      replace: true,
+    });
+  };
+
+  const handleOpenDetail = (code: string | null) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        code: code || undefined,
+      }),
+      replace: true,
+    });
+  };
+
+  const detailQuote: RealtimeQuote | null =
+    (detailCode && live?.quotes?.find((q) => q.code === detailCode)) || null;
+
+  if (liveLoading && !live) {
+    return (
+      <div className="flex min-h-[320px] items-center justify-center gap-3 text-sm text-muted">
+        <Spinner size="sm" />
+        <span>正在拉取国家队宽基实时行情...</span>
+      </div>
+    );
+  }
+
+  if (liveError && !live) {
+    return (
+      <Card className="border border-danger/30 bg-danger/5 p-5 text-sm text-danger shadow-none">
+        加载实时行情失败：{error instanceof Error ? error.message : String(error)}
+      </Card>
+    );
+  }
 
   return (
     <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-foreground">
-            多周期行情与共振墙
-          </h1>
-          <p className="text-xs text-muted">
-            TanStack Start SPA + HeroUI v3 骨架已连通后端健康检查接口，实时分时墙与 SSE 推送将在下一分片接入
-          </p>
-        </div>
-        <Chip size="sm" variant="soft" color={isError ? "danger" : "success"}>
-          {isLoading ? "连接后端中..." : isError ? "后端异常" : "后端已连接"}
-        </Chip>
-      </div>
+      <ResonanceStrip
+        groups={live?.groups || []}
+        selectedGroup={selectedGroup}
+        onSelectGroup={handleSelectGroup}
+      />
 
-      {isError && (
-        <Card className="border border-danger/30 bg-danger/5 p-4 text-sm text-danger">
-          无法获取后端健康状态：{error instanceof Error ? error.message : String(error)}
-        </Card>
-      )}
+      <EtfGridWall
+        quotes={live?.quotes || []}
+        intradayMap={intradayMap}
+        selectedGroup={selectedGroup}
+        onSelectGroup={handleSelectGroup}
+        onOpenDetail={(code) => handleOpenDetail(code)}
+        isDark={isDark}
+      />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border border-border bg-surface p-4 shadow-none">
-          <div className="flex items-center justify-between text-xs text-muted">
-            <span>市场状态</span>
-            <Activity className="h-4 w-4 stroke-[1.5]" />
-          </div>
-          <p className="mt-2 text-lg font-medium text-foreground">
-            {health?.market_status || "--"}
-          </p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            服务器时间：{health?.now || "--"}
-          </p>
-        </Card>
-
-        <Card className="border border-border bg-surface p-4 shadow-none">
-          <div className="flex items-center justify-between text-xs text-muted">
-            <span>活跃数据源</span>
-            <Radio className="h-4 w-4 stroke-[1.5]" />
-          </div>
-          <p className="mt-2 font-mono text-lg font-medium text-foreground">
-            {health?.source || "--"}
-          </p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            最后轮询：{health?.last_poll_at || "尚未轮询"}
-          </p>
-        </Card>
-
-        <Card className="border border-border bg-surface p-4 shadow-none">
-          <div className="flex items-center justify-between text-xs text-muted">
-            <span>历史基线回填</span>
-            <Database className="h-4 w-4 stroke-[1.5]" />
-          </div>
-          <p className="mt-2 font-mono text-lg font-medium text-foreground">
-            {health?.backfill_status || "--"}
-          </p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            连续错误：{health?.consecutive_errors ?? 0}
-          </p>
-        </Card>
-
-        <Card className="border border-border bg-surface p-4 shadow-none">
-          <div className="flex items-center justify-between text-xs text-muted">
-            <span>飞书通知与静音</span>
-            <ShieldCheck className="h-4 w-4 stroke-[1.5]" />
-          </div>
-          <p className="mt-2 text-lg font-medium text-foreground">
-            {health?.feishu_configured ? "飞书已配置" : "待配置飞书"}
-          </p>
-          <p className="mt-1 text-xs text-muted">
-            推送状态：{health?.muted ? "静音中" : "正常开启"}
-          </p>
-        </Card>
-      </div>
+      <ChartDetailModal
+        isOpen={Boolean(detailCode && detailQuote)}
+        quote={detailQuote}
+        intradayData={detailCode ? intradayMap[detailCode] : undefined}
+        isDark={isDark}
+        onClose={() => handleOpenDetail(null)}
+      />
     </section>
   );
 }

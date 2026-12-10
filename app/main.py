@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -28,6 +28,7 @@ logger = logging.getLogger("etf-sentinel")
 service = SentinelService(db)
 DIST_DIR = Path(__file__).parent / "static_dist"
 LEGACY_STATIC_DIR = Path(__file__).parent / "static"
+SSE_HEARTBEAT_SECONDS = 25.0
 
 
 def _resolve_web_root() -> Path:
@@ -108,52 +109,27 @@ async def get_live(refresh: bool = False) -> dict[str, Any]:
         except Exception as e:
             logger.warning("Manual live refresh failed: %s", e)
 
-    quotes = [q.model_dump() for q in service.detector.latest_quotes]
-    # 统计各组共振状态
-    groups: dict[str, dict[str, Any]] = {}
-    for q in quotes:
-        g = q["index_group"]
-        entry = groups.setdefault(
-            g,
-            {
-                "group": g,
-                "benchmark_name": (BENCHMARK_INDICES.get(g) or {}).get("name", g),
-                "benchmark_pct": q["benchmark_pct"],
-                "etf_count": 0,
-                "active_warn": 0,
-                "active_strong": 0,
-                "total_amount_yi": 0.0,
-                "total_main_yi": 0.0,
-                "direction_bias": "NEUTRAL",
-            },
-        )
-        entry["etf_count"] += 1
-        entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
-        entry["total_main_yi"] = round(entry["total_main_yi"] + q["main_net_inflow"] / 1e8, 2)
-        if q["signal_level"] == "WARN":
-            entry["active_warn"] += 1
-        elif q["signal_level"] == "STRONG":
-            entry["active_strong"] += 1
+    return service.build_live_snapshot()
 
-    for entry in groups.values():
-        if entry["total_main_yi"] > 1.0:
-            entry["direction_bias"] = "BUY"
-        elif entry["total_main_yi"] < -1.0:
-            entry["direction_bias"] = "SELL"
 
-    return {
-        "now": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-        "market_status": market_status_label(),
-        "source": service.detector.latest_source,
-        "last_poll_at": service.detector.last_poll_at,
-        "muted": service.detector.is_muted(),
-        "mute_state": db.get_config("mute_state", {}),
-        "feishu_configured": service.notifier.is_configured(),
-        "backfill_status": service.backfill_status,
-        "benchmarks": service.detector.latest_benchmarks,
-        "groups": list(groups.values()),
-        "quotes": quotes,
-    }
+@app.get("/api/stream")
+async def stream_events(request: Request) -> StreamingResponse:
+    initial_snapshot = (
+        service.build_live_snapshot() if service.detector.latest_quotes else None
+    )
+    return StreamingResponse(
+        service.broadcaster.stream_events(
+            request,
+            initial_snapshot=initial_snapshot,
+            heartbeat_seconds=SSE_HEARTBEAT_SECONDS,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def _build_intraday_series(code: str, trade_date: str | None = None) -> dict[str, Any]:
