@@ -23,8 +23,13 @@ class FeishuNotifier:
     - 通过 im/v1/messages?receive_id_type=open_id 直发彩色交互卡片（无需建群）
     """
 
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.db = db
+        self._transport = transport
         self._token: str = ""
         self._token_expires_at: float = 0.0
         self._token_app_id: str = ""
@@ -62,7 +67,10 @@ class FeishuNotifier:
             return False, "飞书凭证未配置完整（需要 App ID、App Secret 与 Receive Open ID）"
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            client_kwargs: dict[str, Any] = {"timeout": 10.0}
+            if self._transport is not None:
+                client_kwargs["transport"] = self._transport
+            async with httpx.AsyncClient(**client_kwargs) as client:
                 token = await self._get_token(client, app_id, app_secret)
                 resp = await client.post(
                     FEISHU_MSG_URL,

@@ -238,10 +238,14 @@ async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) 
 
     import httpx
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
-        bars = await fetch_single_kline_series(
-            client, item, period=period, limit=min(300, max(60, limit)), share_flow_map=flow_map
-        )
+    try:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            bars = await fetch_single_kline_series(
+                client, item, period=period, limit=min(300, max(60, limit)), share_flow_map=flow_map
+            )
+    except Exception as e:
+        logger.warning("Fetch single kline failed for %s (%s): %s", code, period, e)
+        bars = []
     return {"code": code, "period": period, "bars": bars}
 
 

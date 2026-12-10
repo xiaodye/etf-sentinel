@@ -20,7 +20,8 @@ EM_HEADERS = {
     "Referer": "https://quote.eastmoney.com/",
     "Connection": "close",
 }
-TENCENT_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
 TENCENT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://gu.qq.com/",
@@ -36,44 +37,101 @@ def _secid_to_market_code(secid: str) -> str:
     return f"{mkt}{code}"
 
 
+async def _fetch_tencent_minute_bars(
+    client: httpx.AsyncClient, item: WatchlistItem
+) -> list[tuple[Any, ...]]:
+    """腾讯当日 1 分钟分时备源（东财 trends2 断连时自动接管）"""
+    mc = item.market_code
+    resp = await client.get(
+        TENCENT_MINUTE_URL, params={"code": mc}, headers=TENCENT_HEADERS, timeout=10.0
+    )
+    resp.raise_for_status()
+    node = (((resp.json().get("data") or {}).get(mc)) or {}).get("data") or {}
+    raw_date = str(node.get("date") or "")
+    if len(raw_date) != 8 or not raw_date.isdigit():
+        return []
+    trade_date = f"{raw_date[0:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+    lines = node.get("data") or []
+    rows: list[tuple[Any, ...]] = []
+    prev_vol_lots = 0.0
+    prev_amt_yuan = 0.0
+    for line in lines:
+        parts = str(line).split()
+        if len(parts) < 4:
+            continue
+        hhmm_raw = parts[0]
+        if len(hhmm_raw) != 4 or hhmm_raw > "1500":
+            continue
+        hhmm = f"{hhmm_raw[0:2]}:{hhmm_raw[2:4]}"
+        price = float(parts[1])
+        cum_vol_lots = float(parts[2])
+        cum_amt_yuan = float(parts[3])
+        delta_vol_shares = max(0.0, (cum_vol_lots - prev_vol_lots) * 100.0)
+        delta_amt_yuan = max(0.0, cum_amt_yuan - prev_amt_yuan)
+        prev_vol_lots = cum_vol_lots
+        prev_amt_yuan = cum_amt_yuan
+        rows.append(
+            (
+                item.code,
+                trade_date,
+                hhmm,
+                price,
+                price,
+                price,
+                price,
+                delta_vol_shares,
+                delta_amt_yuan,
+            )
+        )
+    return rows
+
+
 async def fetch_5day_minute_bars(
     client: httpx.AsyncClient, item: WatchlistItem, ndays: int = 5
 ) -> list[tuple[Any, ...]]:
-    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线，用于冷启动构建分时量能基线"""
+    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线，东财断连时自动降级腾讯当日分时"""
     params = {
         "secid": item.em_secid,
         "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
         "ndays": str(ndays),
     }
-    resp = await client.get(EM_TRENDS_URL, params=params, headers=EM_HEADERS, timeout=10.0)
-    resp.raise_for_status()
-    data = resp.json().get("data") or {}
-    trends = data.get("trends") or []
-    rows: list[tuple[Any, ...]] = []
-    for line in trends:
-        # "2026-11-27 09:31,3.971,3.969,3.977,3.968,12345,49000000.000,3.9700"
-        parts = line.split(",")
-        if len(parts) < 7:
-            continue
-        dt_part = parts[0].split(" ")
-        if len(dt_part) != 2:
-            continue
-        trade_date, hhmm = dt_part[0], dt_part[1][:5]
-        rows.append(
-            (
-                item.code,
-                trade_date,
-                hhmm,
-                float(parts[1]),
-                float(parts[2]),
-                float(parts[3]),
-                float(parts[4]),
-                float(parts[5]) * 100.0,
-                float(parts[6]),
+    try:
+        resp = await client.get(EM_TRENDS_URL, params=params, headers=EM_HEADERS, timeout=10.0)
+        resp.raise_for_status()
+        data = resp.json().get("data") or {}
+        trends = data.get("trends") or []
+        rows: list[tuple[Any, ...]] = []
+        for line in trends:
+            # "2026-11-27 09:31,3.971,3.969,3.977,3.968,12345,49000000.000,3.9700"
+            parts = line.split(",")
+            if len(parts) < 7:
+                continue
+            dt_part = parts[0].split(" ")
+            if len(dt_part) != 2:
+                continue
+            trade_date, hhmm = dt_part[0], dt_part[1][:5]
+            rows.append(
+                (
+                    item.code,
+                    trade_date,
+                    hhmm,
+                    float(parts[1]),
+                    float(parts[2]),
+                    float(parts[3]),
+                    float(parts[4]),
+                    float(parts[5]) * 100.0,
+                    float(parts[6]),
+                )
             )
+        if rows:
+            return rows
+    except Exception as e:
+        logger.warning(
+            "Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e
         )
-    return rows
+
+    return await _fetch_tencent_minute_bars(client, item)
 
 
 async def fetch_daily_klines(

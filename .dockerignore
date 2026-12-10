@@ -1,5 +1,6 @@
 .git
 .env
+.scratch
 data
 __pycache__
 *.pyc
