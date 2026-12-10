@@ -6,7 +6,8 @@ services:
     ports:
       - "8765:8765"
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - etf_sentinel_data:/app/data
     environment:

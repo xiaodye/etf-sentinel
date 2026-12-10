@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Spinner, toast } from "@heroui/react";
 import { DatabaseBackup, FileBarChart2, RefreshCw, Send } from "lucide-react";
 import { sentinelApi } from "../lib/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
+import { useTriggerReport } from "../lib/useTriggerReport";
 
 interface ShareFlowPanelProps {
   isDark: boolean;
@@ -15,7 +16,7 @@ const MONO_FONT =
 
 export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const queryClient = useQueryClient();
-  const [pushingKind, setPushingKind] = useState<"close" | "preopen" | null>(null);
+  const { pushingKind, triggerReport: handleTriggerReport } = useTriggerReport();
   const chartElRef = useRef<HTMLDivElement | null>(null);
   const chartInstRef = useRef<echarts.ECharts | null>(null);
 
@@ -46,27 +47,6 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
       });
     },
   });
-
-  const handleTriggerReport = async (kind: "close" | "preopen") => {
-    setPushingKind(kind);
-    try {
-      const res = await sentinelApi.triggerReport(kind);
-      if (res.pushed) {
-        toast.success(kind === "close" ? "已发送 15:10 收盘快报卡片" : "已发送 08:45 官方份额实锤卡片");
-      } else {
-        toast.warning(res.error || res.skipped || "未发送（请检查飞书配置）");
-      }
-      if (kind === "preopen") {
-        void queryClient.invalidateQueries({ queryKey: ["shares-history"] });
-      }
-    } catch (err) {
-      toast.danger("触发卡片推送失败", {
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setPushingKind(null);
-    }
-  };
 
   useEffect(() => {
     const el = chartElRef.current;

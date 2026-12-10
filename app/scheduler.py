@@ -169,6 +169,11 @@ class SentinelService:
         self.broadcaster.publish("snapshot", self.build_live_snapshot())
         return alerts
 
+    def _persist_and_broadcast_alert(self, record: AlertRecord) -> None:
+        alert_id = self.db.insert_alert(record.model_dump())
+        record.id = alert_id
+        self.broadcaster.publish("alert", record.model_dump())
+
     async def poll_once(self) -> None:
         now = now_cn()
         if not is_trading_time(now):
@@ -194,9 +199,7 @@ class SentinelService:
                 )
                 ok, err = await self.notifier.send_alert(rec)
                 rec.pushed, rec.push_error = ok, err
-                alert_id = self.db.insert_alert(rec.model_dump())
-                rec.id = alert_id
-                self.broadcaster.publish("alert", rec.model_dump())
+                self._persist_and_broadcast_alert(rec)
 
             self.detector.consecutive_errors = 0
 
@@ -218,9 +221,7 @@ class SentinelService:
                 else:
                     al.pushed = False
                     al.push_error = "push_disabled_or_unconfigured"
-                alert_id = self.db.insert_alert(al.model_dump())
-                al.id = alert_id
-                self.broadcaster.publish("alert", al.model_dump())
+                self._persist_and_broadcast_alert(al)
         except Exception as e:
             self.detector.consecutive_errors += 1
             logger.error("Poll error (#%d): %s", self.detector.consecutive_errors, e)
@@ -243,9 +244,7 @@ class SentinelService:
                 if self.notifier.is_configured():
                     ok, err = await self.notifier.send_alert(hl)
                     hl.pushed, hl.push_error = ok, err
-                alert_id = self.db.insert_alert(hl.model_dump())
-                hl.id = alert_id
-                self.broadcaster.publish("alert", hl.model_dump())
+                self._persist_and_broadcast_alert(hl)
         finally:
             self._poll_running = False
 

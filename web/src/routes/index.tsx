@@ -88,7 +88,7 @@ function LiveDashboardPage() {
     queryKey: ["intraday-batch"],
     queryFn: sentinelApi.getIntradayBatch,
     enabled: period === "intraday" || Boolean(detailCode),
-    refetchInterval: isFallbackPolling ? 12_000 : 20_000,
+    refetchInterval: isFallbackPolling ? 12_000 : false,
   });
 
   const klineRefetchMs =

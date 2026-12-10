@@ -17,7 +17,7 @@ import { TopNavbar } from "../components/TopNavbar";
 import { sentinelApi } from "../lib/api";
 import { SseProvider, useSseStatus } from "../lib/sse";
 import { THEME_INIT_SCRIPT, ThemeProvider } from "../lib/theme";
-import appCss from "../index.css?url";
+import "../index.css";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -32,7 +32,6 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
-      { rel: "stylesheet", href: appCss },
     ],
     scripts: [
       {
@@ -57,7 +56,7 @@ function AppShell() {
   const { data: health } = useQuery({
     queryKey: ["health"],
     queryFn: sentinelApi.getHealth,
-    refetchInterval: isFallbackPolling ? 15_000 : 30_000,
+    refetchInterval: isFallbackPolling ? 15_000 : false,
   });
 
   const muteMutation = useMutation({

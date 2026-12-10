@@ -14,7 +14,7 @@ from app.models import WatchlistItem
 logger = logging.getLogger(__name__)
 
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-TX_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TX_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
 TX_MKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
 
 EM_HEADERS = {

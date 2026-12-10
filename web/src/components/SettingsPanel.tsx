@@ -14,6 +14,7 @@ import {
 } from "@heroui/react";
 import { Bot, FileText, Plus, RefreshCw, Save, Send, Sliders, Trash2 } from "lucide-react";
 import { sentinelApi } from "../lib/api";
+import { useTriggerReport } from "../lib/useTriggerReport";
 import type { WatchlistConfigItem } from "../types/api";
 
 interface WatchlistRow extends WatchlistConfigItem {
@@ -83,7 +84,7 @@ export function SettingsPanel() {
   const [secretHint, setSecretHint] = useState("");
   const [receiveId, setReceiveId] = useState("");
   const [receiveIdType, setReceiveIdType] = useState("open_id");
-  const [triggeringKind, setTriggeringKind] = useState<"close" | "preopen" | null>(null);
+  const { pushingKind: triggeringKind, triggerReport: handleTriggerReport } = useTriggerReport();
 
   useEffect(() => {
     if (!cfg) return;
@@ -107,12 +108,23 @@ export function SettingsPanel() {
     setReceiveIdType(cfg.feishu.receive_id_type || "open_id");
   }, [cfg]);
 
-  const refreshAfterSave = () => {
+  const refreshAfterSave = (forceRefreshLive = false) => {
     void queryClient.invalidateQueries({ queryKey: ["config"] });
-    void queryClient.invalidateQueries({ queryKey: ["live"] });
     void queryClient.invalidateQueries({ queryKey: ["health"] });
     void queryClient.invalidateQueries({ queryKey: ["intraday-batch"] });
     void queryClient.invalidateQueries({ queryKey: ["klines-batch"] });
+    if (forceRefreshLive) {
+      void sentinelApi
+        .getLive(true)
+        .then((fresh) => {
+          queryClient.setQueryData(["live"], fresh);
+        })
+        .catch(() => {
+          void queryClient.invalidateQueries({ queryKey: ["live"] });
+        });
+    } else {
+      void queryClient.invalidateQueries({ queryKey: ["live"] });
+    }
   };
 
   const saveFeishuMutation = useMutation({
@@ -184,7 +196,7 @@ export function SettingsPanel() {
       toast.success("监控标的池已保存", {
         description: `共 ${res.count} 只宽基 ETF 已生效，实时看盘缓存已刷新`,
       });
-      refreshAfterSave();
+      refreshAfterSave(true);
     },
     onError: (err) => {
       toast.danger("保存标的池失败", {
@@ -209,32 +221,6 @@ export function SettingsPanel() {
       return;
     }
     saveWatchlistMutation.mutate(valid);
-  };
-
-  const handleTriggerReport = async (kind: "close" | "preopen") => {
-    setTriggeringKind(kind);
-    try {
-      const res = await sentinelApi.triggerReport(kind);
-      if (res.pushed) {
-        toast.success(
-          kind === "close" ? "15:10 收盘量价快报已推送" : "08:45 盘前官方份额实锤已推送"
-        );
-      } else {
-        toast.warning(
-          kind === "close" ? "收盘快报未推送" : "盘前实锤未推送",
-          { description: res.error || res.skipped || "请检查飞书凭证配置" }
-        );
-      }
-      if (kind === "preopen") {
-        void queryClient.invalidateQueries({ queryKey: ["shares-history"] });
-      }
-    } catch (err) {
-      toast.danger("触发报表失败", {
-        description: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setTriggeringKind(null);
-    }
   };
 
   const updateRow = <K extends keyof WatchlistConfigItem>(

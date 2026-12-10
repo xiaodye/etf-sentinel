@@ -14,8 +14,8 @@ logger = logging.getLogger(__name__)
 
 EM_TRENDS_URL = "https://push2.eastmoney.com/api/qt/stock/trends2/get"
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-TX_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
-TX_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TX_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
+TX_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
 EM_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://quote.eastmoney.com/",
