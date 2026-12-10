@@ -28,7 +28,17 @@ logger = logging.getLogger("etf-sentinel")
 service = SentinelService(db)
 DIST_DIR = Path(__file__).parent / "static_dist"
 LEGACY_STATIC_DIR = Path(__file__).parent / "static"
-WEB_ROOT = DIST_DIR if (DIST_DIR / "index.html").exists() else LEGACY_STATIC_DIR
+
+
+def _resolve_web_root() -> Path:
+    return DIST_DIR if (DIST_DIR / "index.html").exists() else LEGACY_STATIC_DIR
+
+
+def _serve_spa_index() -> FileResponse:
+    index_file = _resolve_web_root() / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Frontend build not found")
+    return FileResponse(index_file, headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 @asynccontextmanager
@@ -41,8 +51,6 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="A股国家队宽基 ETF 监控系统 (ETF Sentinel)", lifespan=lifespan)
-if (WEB_ROOT / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=str(WEB_ROOT / "assets")), name="assets")
 if LEGACY_STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(LEGACY_STATIC_DIR)), name="static")
 
@@ -57,12 +65,12 @@ async def disable_static_stale_cache(request: Request, call_next):
 
 @app.get("/")
 async def index() -> FileResponse:
-    return FileResponse(WEB_ROOT / "index.html", headers={"Cache-Control": "no-cache, must-revalidate"})
+    return _serve_spa_index()
 
 
 @app.get("/favicon.svg")
 async def favicon_svg() -> FileResponse:
-    p = WEB_ROOT / "favicon.svg"
+    p = _resolve_web_root() / "favicon.svg"
     if not p.exists():
         raise HTTPException(status_code=404, detail="favicon not found")
     return FileResponse(p, media_type="image/svg+xml")
@@ -70,7 +78,7 @@ async def favicon_svg() -> FileResponse:
 
 @app.get("/favicon.ico")
 async def favicon_ico() -> FileResponse:
-    p = WEB_ROOT / "favicon.svg"
+    p = _resolve_web_root() / "favicon.svg"
     if not p.exists():
         raise HTTPException(status_code=404, detail="favicon not found")
     return FileResponse(p, media_type="image/svg+xml")
@@ -410,3 +418,29 @@ async def trigger_close_report() -> dict[str, Any]:
 @app.post("/api/reports/preopen")
 async def trigger_preopen_report() -> dict[str, Any]:
     return await service.job_preopen_share_report(force=True)
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def spa_fallback(full_path: str) -> FileResponse:
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    web_root = _resolve_web_root().resolve()
+    candidate = (web_root / full_path).resolve()
+    try:
+        candidate.relative_to(web_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not Found") from exc
+
+    if candidate.is_file():
+        headers = (
+            {"Cache-Control": "public, max-age=31536000, immutable"}
+            if full_path.startswith("assets/")
+            else {"Cache-Control": "no-cache, must-revalidate"}
+        )
+        return FileResponse(candidate, headers=headers)
+
+    if full_path.startswith(("assets/", "static/")):
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    return _serve_spa_index()

@@ -1,0 +1,29 @@
+[project]
+name = "etf-sentinel"
+version = "2.0.0"
+description = "A股国家队宽基 ETF 实时异动与共振监控系统"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "apscheduler>=3.10.4,<4",
+    "chinese-calendar>=1.10.0",
+    "fastapi>=0.115.6",
+    "httpx>=0.28.1",
+    "openpyxl>=3.1.5",
+    "pydantic>=2.10.3",
+    "pydantic-settings>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "uvicorn[standard]>=0.32.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
