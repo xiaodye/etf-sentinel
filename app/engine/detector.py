@@ -317,7 +317,7 @@ class AnomalyDetector:
             if record_minute_bars and q.price > 0 and q.amount > 0:
                 self._update_minute_bar(q, trade_date, hhmm)
 
-            dq = self._ticks.setdefault(q.code, deque(maxlen=150))
+            dq = self._ticks.setdefault(q.code, deque(maxlen=300))
             dq.append(
                 TickSample(
                     ts=now,

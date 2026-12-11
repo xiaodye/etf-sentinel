@@ -7,6 +7,7 @@ from typing import Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+import httpx
 
 from app.calendar_cn import (
     SH_TZ,
@@ -39,6 +40,7 @@ class SentinelService:
         self.notifier = FeishuNotifier(db)
         self.scheduler = AsyncIOScheduler(timezone=SH_TZ)
         self.broadcaster = SSEBroadcaster()
+        self._http_client: httpx.AsyncClient | None = None
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
@@ -132,9 +134,20 @@ class SentinelService:
         except Exception as e:
             logger.warning("Initial snapshot refresh failed: %s", e)
 
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+        return self._http_client
+
     async def stop(self) -> None:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+            self._http_client = None
 
     async def run_startup_backfill(self) -> None:
         """冷启动后台回填：5 日分时基线 + 基准指数日线 + 30 日上交所/深交所官方份额"""
@@ -156,7 +169,9 @@ class SentinelService:
 
     async def refresh_snapshot_now(self, evaluate_alerts: bool = False) -> list[AlertRecord]:
         wl = self.get_watchlist_models()
-        quotes, benchmarks, source = await fetch_realtime_quotes(wl)
+        quotes, benchmarks, source = await fetch_realtime_quotes(
+            wl, client=self._get_http_client()
+        )
         now = now_cn()
         alerts = self.detector.process_quotes(
             quotes,

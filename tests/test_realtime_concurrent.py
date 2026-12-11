@@ -6,8 +6,20 @@ import json
 import httpx
 import pytest
 
-from app.fetchers.realtime import fetch_realtime_quotes
+from app.fetchers import realtime as realtime_mod
+from app.fetchers.realtime import (
+    fetch_realtime_quotes,
+    is_eastmoney_realtime_available,
+    reset_eastmoney_realtime_cooldown,
+)
 from app.models import WatchlistItem
+
+
+@pytest.fixture(autouse=True)
+def _reset_em_realtime_circuit() -> None:
+    reset_eastmoney_realtime_cooldown()
+    yield
+    reset_eastmoney_realtime_cooldown()
 
 WATCHLIST = [
     WatchlistItem(
@@ -281,3 +293,65 @@ async def test_all_sources_fail_raises_runtime_error() -> None:
     transport = httpx.MockTransport(handler)
     with pytest.raises(RuntimeError, match="全部免费行情源拉取失败"):
         await fetch_realtime_quotes(WATCHLIST, transport=transport)
+
+
+@pytest.mark.asyncio
+async def test_eastmoney_realtime_circuit_breaker_cooldown_and_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    em_calls = 0
+    em_should_fail = True
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal em_calls
+        if "eastmoney" in request.url.host:
+            em_calls += 1
+            if em_should_fail:
+                raise httpx.ReadTimeout("em timed out")
+            return httpx.Response(200, content=json.dumps(_make_em_payload()).encode("utf-8"))
+        if "gtimg" in request.url.host:
+            return httpx.Response(200, content=_make_tencent_gbk())
+        return httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+
+    # First 2 consecutive failures trip cooldown
+    for _ in range(realtime_mod.EM_REALTIME_FAILURE_THRESHOLD):
+        _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+        assert source == "tencent"
+
+    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
+    assert is_eastmoney_realtime_available() is False
+
+    # During cooldown, Eastmoney must be skipped completely
+    _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert source == "tencent"
+    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
+
+    # Once cooldown expires, Eastmoney is probed again and recovers
+    em_should_fail = False
+    monkeypatch.setattr(realtime_mod, "_em_rt_cooldown_until", 0.0)
+    quotes, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert source == "eastmoney+tencent"
+    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD + 1
+    assert is_eastmoney_realtime_available() is True
+    assert next(q for q in quotes if q.code == "510300").main_net_inflow == 95_000_000.0
+
+
+@pytest.mark.asyncio
+async def test_shared_http_client_is_reused_and_not_closed() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "eastmoney" in request.url.host:
+            return httpx.Response(200, content=json.dumps(_make_em_payload()).encode("utf-8"))
+        if "gtimg" in request.url.host:
+            return httpx.Response(200, content=_make_tencent_gbk())
+        return httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as shared_client:
+        _, _, src1 = await fetch_realtime_quotes(WATCHLIST, client=shared_client)
+        assert shared_client.is_closed is False
+        _, _, src2 = await fetch_realtime_quotes(WATCHLIST, client=shared_client)
+        assert shared_client.is_closed is False
+        assert src1 == "eastmoney+tencent"
+        assert src2 == "eastmoney+tencent"
