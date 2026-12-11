@@ -34,10 +34,17 @@ logger = logging.getLogger(__name__)
 class SentinelService:
     """统一编排后台轮询、盘后/盘前定时任务、健康监控与告警推送"""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.db = db
+        self._transport = transport
         self.detector = AnomalyDetector(db)
-        self.notifier = FeishuNotifier(db)
+        self.notifier = FeishuNotifier(
+            db, transport=transport, client_getter=self.get_http_client
+        )
         self.scheduler = AsyncIOScheduler(timezone=SH_TZ)
         self.broadcaster = SSEBroadcaster()
         self._http_client: httpx.AsyncClient | None = None
@@ -134,12 +141,15 @@ class SentinelService:
         except Exception as e:
             logger.warning("Initial snapshot refresh failed: %s", e)
 
-    def _get_http_client(self) -> httpx.AsyncClient:
+    def get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(
-                follow_redirects=True,
-                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
-            )
+            kwargs: dict[str, Any] = {
+                "follow_redirects": True,
+                "limits": httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            }
+            if self._transport is not None:
+                kwargs["transport"] = self._transport
+            self._http_client = httpx.AsyncClient(**kwargs)
         return self._http_client
 
     async def stop(self) -> None:
@@ -154,12 +164,15 @@ class SentinelService:
         self.backfill_status = "running"
         try:
             wl = self.get_watchlist_models()
-            await backfill_minute_baselines(self.db, wl)
-            await sync_benchmark_klines(self.db, limit=45)
+            client = self.get_http_client()
+            await backfill_minute_baselines(self.db, wl, client=client)
+            await sync_benchmark_klines(self.db, limit=45, client=client)
             # 若尚无历史份额数据则回填 30 个交易日，否则仅增量同步最新
             has_shares = self.db.get_latest_share_date() is not None
             days = 3 if has_shares else 30
-            self.last_share_sync = await sync_official_shares(self.db, wl, backfill_days=days)
+            self.last_share_sync = await sync_official_shares(
+                self.db, wl, backfill_days=days, client=client
+            )
             self.detector.invalidate_baselines()
             self.backfill_status = "done"
             logger.info("Startup backfill completed: %s", self.last_share_sync)
@@ -170,7 +183,7 @@ class SentinelService:
     async def refresh_snapshot_now(self, evaluate_alerts: bool = False) -> list[AlertRecord]:
         wl = self.get_watchlist_models()
         quotes, benchmarks, source = await fetch_realtime_quotes(
-            wl, client=self._get_http_client()
+            wl, client=self.get_http_client()
         )
         now = now_cn()
         alerts = self.detector.process_quotes(
@@ -275,8 +288,9 @@ class SentinelService:
         await self.refresh_snapshot_now(evaluate_alerts=False)
         # 顺手补齐当日完整 1 分钟线和基准日线
         try:
-            await backfill_minute_baselines(self.db, wl)
-            await sync_benchmark_klines(self.db, limit=15)
+            client = self.get_http_client()
+            await backfill_minute_baselines(self.db, wl, client=client)
+            await sync_benchmark_klines(self.db, limit=15, client=client)
         except Exception as e:
             logger.warning("Close minute/benchmark sync error: %s", e)
 
@@ -290,8 +304,9 @@ class SentinelService:
         if not is_trading_day(now_cn().date()):
             return {"skipped": "non_trading_day"}
         wl = self.get_watchlist_models()
-        await sync_benchmark_klines(self.db, limit=15)
-        res = await sync_official_shares(self.db, wl, backfill_days=2)
+        client = self.get_http_client()
+        await sync_benchmark_klines(self.db, limit=15, client=client)
+        res = await sync_official_shares(self.db, wl, backfill_days=2, client=client)
         self.last_share_sync = res
         return res
 
@@ -304,8 +319,9 @@ class SentinelService:
             return {"skipped": "disabled"}
 
         wl = self.get_watchlist_models()
-        await sync_benchmark_klines(self.db, limit=15)
-        sync_res = await sync_official_shares(self.db, wl, backfill_days=3)
+        client = self.get_http_client()
+        await sync_benchmark_klines(self.db, limit=15, client=client)
+        sync_res = await sync_official_shares(self.db, wl, backfill_days=3, client=client)
         self.last_share_sync = sync_res
         card, trade_date = build_preopen_share_report_card(self.db)
         ok, err = await self.notifier.send_card(card)

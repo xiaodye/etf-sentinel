@@ -6,20 +6,22 @@ import json
 import httpx
 import pytest
 
-from app.fetchers import realtime as realtime_mod
-from app.fetchers.realtime import (
-    fetch_realtime_quotes,
-    is_eastmoney_realtime_available,
-    reset_eastmoney_realtime_cooldown,
+from app.fetchers import _sources as sources_mod
+from app.fetchers._sources import (
+    EM_COOLDOWN_SEC,
+    EM_FAILURE_THRESHOLD,
+    is_eastmoney_available,
+    reset_eastmoney_cooldown,
 )
+from app.fetchers.realtime import fetch_realtime_quotes
 from app.models import WatchlistItem
 
 
 @pytest.fixture(autouse=True)
 def _reset_em_realtime_circuit() -> None:
-    reset_eastmoney_realtime_cooldown()
+    reset_eastmoney_cooldown()
     yield
-    reset_eastmoney_realtime_cooldown()
+    reset_eastmoney_cooldown()
 
 WATCHLIST = [
     WatchlistItem(
@@ -41,17 +43,17 @@ WATCHLIST = [
 ]
 
 
-def _make_em_payload() -> dict:
+def _make_em_payload(price_300: float = 4.119, amount_300: float = 610000000.0) -> dict:
     return {
         "data": {
             "diff": [
                 {
                     "f12": "510300",
                     "f14": "沪深300ETF华泰柏瑞",
-                    "f2": 4.125,
-                    "f3": 1.25,
-                    "f5": 1500000,
-                    "f6": 618750000.0,
+                    "f2": price_300,
+                    "f3": 1.10,
+                    "f5": 1480000,
+                    "f6": amount_300,
                     "f15": 4.140,
                     "f16": 4.080,
                     "f17": 4.090,
@@ -190,6 +192,8 @@ def _make_sina_gbk() -> bytes:
     lines = [
         row("sh510300", "沪深300ETF华泰柏瑞", 4.000, 4.100, 10000000, 41000000.0),
         row("sz159915", "创业板ETF易方达", 2.000, 1.980, 5000000, 9900000.0),
+        row("sh000300", "沪深300", 4000.0, 4080.0, 200000000, 450000000000.0),
+        row("sz399006", "创业板指", 2200.0, 2178.0, 150000000, 320000000000.0),
     ]
     return ("\n".join(lines)).encode("gbk")
 
@@ -225,12 +229,15 @@ async def test_concurrent_eastmoney_and_tencent_merge() -> None:
     quotes, benchmarks, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
 
     assert ran_concurrently is True, "Eastmoney and Tencent requests must run concurrently"
-    assert source == "eastmoney+tencent"
+    assert source == "tencent+eastmoney"
     assert len(quotes) == 2
     assert "HS300" in benchmarks and benchmarks["HS300"]["pct_chg"] == 0.9
 
     q300 = next(q for q in quotes if q.code == "510300")
+    # Must take price & amount from Tencent primary (4.125 / 618.75M), NOT Eastmoney (4.119 / 610M)
     assert q300.price == 4.125
+    assert q300.amount == 618_750_000.0
+    assert q300.pct_chg == 1.25
     assert q300.main_net_inflow == 95_000_000.0
     assert q300.outer_vol == 92000.0
     assert q300.inner_vol == 58000.0
@@ -276,13 +283,27 @@ async def test_both_primary_sources_fail_falls_back_to_sina_gbk() -> None:
     quotes, benchmarks, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
 
     assert source == "sina"
-    assert benchmarks == {}
+    assert benchmarks["HS300"]["pct_chg"] == 2.0
+    assert benchmarks["CHINEXT"]["pct_chg"] == -1.0
     assert len(quotes) == 2
     q300 = next(q for q in quotes if q.code == "510300")
     assert q300.price == 4.1
     assert q300.pct_chg == 2.5
+    assert q300.rel_premium_pct == pytest.approx(0.5, abs=1e-3)
     # 5 bids * (100000 * 4.1 / 10000) = 205.0
     assert q300.bid5_amount_wan == 205.0
+
+
+@pytest.mark.asyncio
+async def test_all_sources_return_http_200_empty_body_raises_runtime_error() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "eastmoney" in request.url.host:
+            return httpx.Response(200, content=b'{"data": null}')
+        return httpx.Response(200, content=b"")
+
+    transport = httpx.MockTransport(handler)
+    with pytest.raises(RuntimeError, match="全部免费行情源拉取失败"):
+        await fetch_realtime_quotes(WATCHLIST, transport=transport)
 
 
 @pytest.mark.asyncio
@@ -296,16 +317,23 @@ async def test_all_sources_fail_raises_runtime_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_eastmoney_realtime_circuit_breaker_cooldown_and_recovery(
+async def test_eastmoney_30m_circuit_breaker_single_probe_reopen_and_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import time
+
     em_calls = 0
     em_should_fail = True
+    probe_gate = asyncio.Event()
+    probe_entered = asyncio.Event()
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal em_calls
         if "eastmoney" in request.url.host:
             em_calls += 1
+            if probe_gate.is_set() is False and sources_mod._em_cooldown_until > 0:
+                probe_entered.set()
+                await probe_gate.wait()
             if em_should_fail:
                 raise httpx.ReadTimeout("em timed out")
             return httpx.Response(200, content=json.dumps(_make_em_payload()).encode("utf-8"))
@@ -314,27 +342,49 @@ async def test_eastmoney_realtime_circuit_breaker_cooldown_and_recovery(
         return httpx.Response(500)
 
     transport = httpx.MockTransport(handler)
+    assert EM_COOLDOWN_SEC == 1800.0
 
-    # First 2 consecutive failures trip cooldown
-    for _ in range(realtime_mod.EM_REALTIME_FAILURE_THRESHOLD):
+    # First 2 consecutive failures trip 30-minute cooldown
+    probe_gate.set()
+    for _ in range(EM_FAILURE_THRESHOLD):
         _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
         assert source == "tencent"
 
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
-    assert is_eastmoney_realtime_available() is False
+    assert em_calls == EM_FAILURE_THRESHOLD
+    assert is_eastmoney_available() is False
 
-    # During cooldown, Eastmoney must be skipped completely
+    # During 30-min cooldown, Eastmoney must be skipped completely
     _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
     assert source == "tencent"
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
+    assert em_calls == EM_FAILURE_THRESHOLD
 
-    # Once cooldown expires, Eastmoney is probed again and recovers
+    # Simulate cooldown expiry -> half-open state: concurrent callers must allow ONLY ONE single probe,
+    # and a failed probe must immediately re-open the 30-minute cooldown on 1 attempt.
+    probe_gate.clear()
+    monkeypatch.setattr(sources_mod, "_em_cooldown_until", time.time() - 1.0)
+
+    t1 = asyncio.create_task(fetch_realtime_quotes(WATCHLIST, transport=transport))
+    await probe_entered.wait()
+    # Second concurrent poll while probe is in flight skips Eastmoney immediately
+    _, _, concurrent_src = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert concurrent_src == "tencent"
+    assert em_calls == EM_FAILURE_THRESHOLD + 1
+
+    probe_gate.set()
+    _, _, failed_probe_src = await t1
+    assert failed_probe_src == "tencent"
+    # Single failed probe immediately re-opened 30m cooldown
+    assert is_eastmoney_available() is False
+    assert sources_mod._em_cooldown_until > time.time() + 1700.0
+
+    # Simulate cooldown expiring again -> probe succeeds and resets circuit
     em_should_fail = False
-    monkeypatch.setattr(realtime_mod, "_em_rt_cooldown_until", 0.0)
-    quotes, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
-    assert source == "eastmoney+tencent"
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD + 1
-    assert is_eastmoney_realtime_available() is True
+    monkeypatch.setattr(sources_mod, "_em_cooldown_until", time.time() - 1.0)
+    quotes, _, recovered_src = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert recovered_src == "tencent+eastmoney"
+    assert em_calls == EM_FAILURE_THRESHOLD + 2
+    assert is_eastmoney_available() is True
+    assert sources_mod._em_cooldown_until == 0.0
     assert next(q for q in quotes if q.code == "510300").main_net_inflow == 95_000_000.0
 
 
@@ -353,5 +403,5 @@ async def test_shared_http_client_is_reused_and_not_closed() -> None:
         assert shared_client.is_closed is False
         _, _, src2 = await fetch_realtime_quotes(WATCHLIST, client=shared_client)
         assert shared_client.is_closed is False
-        assert src1 == "eastmoney+tencent"
-        assert src2 == "eastmoney+tencent"
+        assert src1 == "tencent+eastmoney"
+        assert src2 == "tencent+eastmoney"

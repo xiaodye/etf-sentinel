@@ -11,6 +11,7 @@ import openpyxl
 
 from app.calendar_cn import recent_trading_days
 from app.db import Database
+from app.fetchers._sources import managed_http_client
 from app.fetchers.history import fetch_daily_klines
 from app.models import WatchlistItem
 
@@ -114,6 +115,8 @@ async def sync_official_shares(
     db: Database,
     watchlist: list[WatchlistItem],
     backfill_days: int = 0,
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """
     同步沪深交易所官方 ETF 份额，并合并日 K 线收盘价/成交额计算净申赎金额（亿元）。
@@ -126,10 +129,10 @@ async def sync_official_shares(
     # 1. 先拉每只 ETF 最近日 K 线（用于匹配对应日期的收盘价、涨跌幅、成交额）
     kline_map: dict[str, dict[str, dict[str, Any]]] = {}
     kline_limit = max(10, backfill_days + 10)
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with managed_http_client(client=client, transport=transport) as active_client:
         for item in enabled:
             try:
-                kl = await fetch_daily_klines(client, item.em_secid, limit=kline_limit)
+                kl = await fetch_daily_klines(active_client, item.em_secid, limit=kline_limit)
                 kline_map[item.code] = {k["trade_date"]: k for k in kl}
             except Exception as e:
                 logger.warning("Daily kline fetch failed for %s: %s", item.code, e)
@@ -150,7 +153,7 @@ async def sync_official_shares(
         seen_sse_dates: set[str] = set()
         for target_d in dates_to_fetch:
             try:
-                actual_d, sse_shares = await fetch_sse_shares_for_date(client, target_d)
+                actual_d, sse_shares = await fetch_sse_shares_for_date(active_client, target_d)
                 if not actual_d or actual_d in seen_sse_dates:
                     continue
                 seen_sse_dates.add(actual_d)
@@ -183,7 +186,7 @@ async def sync_official_shares(
         # 3. 深交所最新官方全量份额（XLSX）
         if szse_items:
             try:
-                sz_date, sz_shares = await fetch_szse_latest_shares(client)
+                sz_date, sz_shares = await fetch_szse_latest_shares(active_client)
                 szse_latest_date = sz_date
                 if sz_date:
                     for item in szse_items:

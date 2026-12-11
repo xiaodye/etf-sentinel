@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import logging
 import time
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, AsyncIterator, NamedTuple, TypedDict
+
+import httpx
+
+logger = logging.getLogger(__name__)
 
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 EM_HEADERS = {
@@ -18,23 +24,95 @@ TENCENT_HEADERS = {
     "Referer": "https://gu.qq.com/",
 }
 
-# 东财 push2his 共享熔断冷却，避免 klines 与 history 各自重复等待超时
-EM_COOLDOWN_SEC: float = 180.0
-_em_kline_cooldown_until: float = 0.0
+# 东方财富统一 30 分钟长周期熔断冷却（实时与历史共享），包含半开态单次探测锁
+EM_COOLDOWN_SEC: float = 1800.0
+EM_FAILURE_THRESHOLD: int = 2
+_em_consecutive_failures: int = 0
+_em_cooldown_until: float = 0.0
+_em_probe_in_flight: bool = False
 
 
-def is_eastmoney_kline_available(now_ts: float | None = None) -> bool:
-    return (time.time() if now_ts is None else now_ts) >= _em_kline_cooldown_until
+def is_eastmoney_available(now_ts: float | None = None) -> bool:
+    now_val = time.time() if now_ts is None else now_ts
+    return now_val >= _em_cooldown_until and not _em_probe_in_flight
 
 
-def trip_eastmoney_kline_cooldown(duration_sec: float = EM_COOLDOWN_SEC) -> None:
-    global _em_kline_cooldown_until
-    _em_kline_cooldown_until = time.time() + duration_sec
+def try_acquire_eastmoney(now_ts: float | None = None) -> bool:
+    """检查东财熔断状态；若冷却刚到期进入半开态，仅放行单次探测请求"""
+    global _em_probe_in_flight
+    now_val = time.time() if now_ts is None else now_ts
+    if now_val < _em_cooldown_until:
+        return False
+    if _em_cooldown_until > 0.0:
+        if _em_probe_in_flight:
+            return False
+        _em_probe_in_flight = True
+    return True
 
 
-def reset_eastmoney_kline_cooldown() -> None:
-    global _em_kline_cooldown_until
-    _em_kline_cooldown_until = 0.0
+def record_eastmoney_success() -> None:
+    global _em_consecutive_failures, _em_cooldown_until, _em_probe_in_flight
+    _em_consecutive_failures = 0
+    _em_cooldown_until = 0.0
+    _em_probe_in_flight = False
+
+
+def record_eastmoney_failure(
+    duration_sec: float = EM_COOLDOWN_SEC, *, immediate: bool = False
+) -> None:
+    global _em_consecutive_failures, _em_cooldown_until, _em_probe_in_flight
+    was_probing = _em_probe_in_flight or _em_cooldown_until > 0.0
+    _em_probe_in_flight = False
+    _em_consecutive_failures += 1
+    if immediate or was_probing or _em_consecutive_failures >= EM_FAILURE_THRESHOLD:
+        _em_cooldown_until = time.time() + duration_sec
+        logger.warning(
+            "Eastmoney failed %d times consecutively, cooling down for %.0fs",
+            _em_consecutive_failures,
+            duration_sec,
+        )
+
+
+reset_eastmoney_cooldown = record_eastmoney_success
+
+
+def secid_to_market_code(secid: str) -> str:
+    prefix, _, code = secid.partition(".")
+    mkt = "sh" if prefix == "1" else "sz"
+    return f"{mkt}{code}"
+
+
+def parse_tencent_qt_amount_yuan(parts: list[Any]) -> float:
+    """从腾讯 qt 字段数组提取精确成交额（元）：优先 parts[35] 第三段，回退 parts[37] 万元"""
+    amount = 0.0
+    if len(parts) > 35 and "/" in str(parts[35] or ""):
+        sub = str(parts[35]).split("/")
+        if len(sub) >= 3:
+            try:
+                amount = float(sub[2])
+            except ValueError:
+                amount = 0.0
+    if amount <= 0.0 and len(parts) > 37:
+        try:
+            amount = float(parts[37]) * 10000.0
+        except (TypeError, ValueError):
+            amount = 0.0
+    return amount
+
+
+@asynccontextmanager
+async def managed_http_client(
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    if client is not None:
+        yield client
+        return
+    kwargs: dict[str, Any] = {"follow_redirects": True}
+    if transport is not None:
+        kwargs["transport"] = transport
+    async with httpx.AsyncClient(**kwargs) as temp_client:
+        yield temp_client
 
 
 class MinuteBarRow(NamedTuple):
