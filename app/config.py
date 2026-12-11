@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8765
     data_dir: str = "./data"
-    poll_interval_seconds: int = 6
+    poll_interval_seconds: int = 3
     auto_backfill_on_startup: bool = True
 
     @property

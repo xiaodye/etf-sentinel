@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -17,6 +18,16 @@ EM_QUOTE_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
 SINA_QUOTE_URL = "https://hq.sinajs.cn/list="
 
+EM_REALTIME_TIMEOUT = 2.5
+TENCENT_REALTIME_TIMEOUT = 3.0
+SINA_REALTIME_TIMEOUT = 3.0
+
+# 东财实时行情熔断冷却：连续失败达到阈值后冷却一段时间直走腾讯，到期自动探测恢复
+EM_REALTIME_FAILURE_THRESHOLD = 2
+EM_REALTIME_COOLDOWN_SEC = 120.0
+_em_rt_consecutive_failures = 0
+_em_rt_cooldown_until = 0.0
+
 EM_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://quote.eastmoney.com/",
@@ -25,6 +36,34 @@ SINA_HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Referer": "https://finance.sina.com.cn",
 }
+
+
+def is_eastmoney_realtime_available(now_ts: float | None = None) -> bool:
+    return (time.time() if now_ts is None else now_ts) >= _em_rt_cooldown_until
+
+
+def _record_eastmoney_realtime_success() -> None:
+    global _em_rt_consecutive_failures, _em_rt_cooldown_until
+    _em_rt_consecutive_failures = 0
+    _em_rt_cooldown_until = 0.0
+
+
+def _record_eastmoney_realtime_failure(duration_sec: float = EM_REALTIME_COOLDOWN_SEC) -> None:
+    global _em_rt_consecutive_failures, _em_rt_cooldown_until
+    _em_rt_consecutive_failures += 1
+    if _em_rt_consecutive_failures >= EM_REALTIME_FAILURE_THRESHOLD:
+        _em_rt_cooldown_until = time.time() + duration_sec
+        logger.warning(
+            "Eastmoney realtime failed %d times consecutively, cooling down for %.0fs",
+            _em_rt_consecutive_failures,
+            duration_sec,
+        )
+
+
+def reset_eastmoney_realtime_cooldown() -> None:
+    global _em_rt_consecutive_failures, _em_rt_cooldown_until
+    _em_rt_consecutive_failures = 0
+    _em_rt_cooldown_until = 0.0
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:
@@ -51,7 +90,9 @@ async def fetch_eastmoney_batch(
         "fields": "f12,f14,f2,f3,f5,f6,f15,f16,f17,f18,f62,f66,f72,f184",
         "secids": ",".join(all_secids),
     }
-    resp = await client.get(EM_QUOTE_URL, params=params, headers=EM_HEADERS, timeout=8.0)
+    resp = await client.get(
+        EM_QUOTE_URL, params=params, headers=EM_HEADERS, timeout=EM_REALTIME_TIMEOUT
+    )
     resp.raise_for_status()
     payload = resp.json()
     diffs = (payload.get("data") or {}).get("diff") or []
@@ -103,7 +144,9 @@ async def fetch_tencent_batch(
         bench_lookup[b["code"]] = grp
 
     url = TENCENT_QUOTE_URL + ",".join(list(dict.fromkeys(etf_codes + bench_codes)))
-    resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8.0)
+    resp = await client.get(
+        url, headers={"User-Agent": "Mozilla/5.0"}, timeout=TENCENT_REALTIME_TIMEOUT
+    )
     resp.raise_for_status()
     text = resp.content.decode("gbk", errors="ignore")
 
@@ -177,7 +220,7 @@ async def fetch_sina_batch(
 ) -> dict[str, dict[str, Any]]:
     """新浪第二备源"""
     url = SINA_QUOTE_URL + ",".join(item.market_code for item in watchlist)
-    resp = await client.get(url, headers=SINA_HEADERS, timeout=8.0)
+    resp = await client.get(url, headers=SINA_HEADERS, timeout=SINA_REALTIME_TIMEOUT)
     resp.raise_for_status()
     text = resp.content.decode("gbk", errors="ignore")
 
@@ -215,11 +258,12 @@ async def fetch_sina_batch(
 async def fetch_realtime_quotes(
     watchlist: list[WatchlistItem],
     transport: httpx.AsyncBaseTransport | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> tuple[list[RealtimeQuote], dict[str, dict[str, Any]], str]:
     """
     融合采集：
     1. 东财为主源（含主力/超大单资金流 + 基准指数）与腾讯五档盘口/内外盘并发拉取
-    2. 东财故障时由腾讯自动接管主源
+    2. 东财连续失败触发熔断冷却，冷却期内直走腾讯以保持 3 秒低延迟节拍，到期自动探测恢复
     3. 双源皆空时自动降级新浪兜底
     返回：(quotes, benchmarks, active_source)
     """
@@ -234,23 +278,39 @@ async def fetch_realtime_quotes(
     sina_etfs: dict[str, dict[str, Any]] = {}
     source_tags: list[str] = []
 
-    client_kwargs: dict[str, Any] = {"follow_redirects": True}
-    if transport is not None:
-        client_kwargs["transport"] = transport
+    owns_client = client is None
+    if owns_client:
+        client_kwargs: dict[str, Any] = {"follow_redirects": True}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        active_client = httpx.AsyncClient(**client_kwargs)
+    else:
+        active_client = client
 
-    async with httpx.AsyncClient(**client_kwargs) as client:
-        em_res, tx_res = await asyncio.gather(
-            fetch_eastmoney_batch(client, enabled),
-            fetch_tencent_batch(client, enabled),
-            return_exceptions=True,
-        )
-
-        if isinstance(em_res, BaseException):
-            logger.warning("Eastmoney realtime fetch failed: %s", em_res)
+    try:
+        use_em = is_eastmoney_realtime_available()
+        if use_em:
+            em_res, tx_res = await asyncio.gather(
+                fetch_eastmoney_batch(active_client, enabled),
+                fetch_tencent_batch(active_client, enabled),
+                return_exceptions=True,
+            )
+            if isinstance(em_res, BaseException):
+                logger.warning("Eastmoney realtime fetch failed: %s", em_res)
+                _record_eastmoney_realtime_failure()
+            else:
+                em_etfs, em_bench = em_res
+                if em_etfs:
+                    _record_eastmoney_realtime_success()
+                    source_tags.append("eastmoney")
+                else:
+                    _record_eastmoney_realtime_failure()
         else:
-            em_etfs, em_bench = em_res
-            if em_etfs:
-                source_tags.append("eastmoney")
+            tx_res_list = await asyncio.gather(
+                fetch_tencent_batch(active_client, enabled),
+                return_exceptions=True,
+            )
+            tx_res = tx_res_list[0]
 
         if isinstance(tx_res, BaseException):
             logger.warning("Tencent realtime fetch failed: %s", tx_res)
@@ -261,12 +321,15 @@ async def fetch_realtime_quotes(
 
         if not em_etfs and not tx_etfs:
             try:
-                sina_etfs = await fetch_sina_batch(client, enabled)
+                sina_etfs = await fetch_sina_batch(active_client, enabled)
                 if sina_etfs:
                     source_tags.append("sina")
             except Exception as e:
                 logger.error("All realtime sources failed (Sina error: %s)", e)
                 raise RuntimeError("全部免费行情源拉取失败") from e
+    finally:
+        if owns_client:
+            await active_client.aclose()
 
     benchmarks = em_bench if em_bench else tx_bench
     ts_str = now_cn().strftime("%Y-%m-%d %H:%M:%S")
