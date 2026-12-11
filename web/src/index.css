@@ -2,6 +2,13 @@
 @import "@heroui/styles";
 
 @layer base {
+  /* 使用标准滚动条属性替代全局 ::-webkit-scrollbar，避免与 React Aria usePreventScroll 的 scrollbar-gutter: stable 冲突引起抖动 */
+  html {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(133, 133, 139, 0.36) transparent;
+  }
+
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
       "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -18,20 +25,4 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
-}
-
-/* 石墨极简细滚动条 */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(133, 133, 139, 0.28);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(133, 133, 139, 0.48);
 }
