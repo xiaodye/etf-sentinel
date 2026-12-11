@@ -15,24 +15,19 @@ from app.fetchers._sources import (
     TENCENT_MINUTE_URL,
     DailyKlineRow,
     MinuteBarRow,
-    is_eastmoney_kline_available,
     managed_http_client,
     parse_tencent_kline_rows,
     parse_tencent_prec,
+    record_eastmoney_failure,
     record_eastmoney_success,
-    trip_eastmoney_kline_cooldown,
+    secid_to_market_code,
+    try_acquire_eastmoney,
 )
 from app.models import WatchlistItem
 
 logger = logging.getLogger(__name__)
 
 EM_TRENDS_URL = "https://push2.eastmoney.com/api/qt/stock/trends2/get"
-
-
-def _secid_to_market_code(secid: str) -> str:
-    prefix, _, code = secid.partition(".")
-    mkt = "sh" if prefix == "1" else "sz"
-    return f"{mkt}{code}"
 
 
 async def _fetch_tencent_minute_bars(
@@ -87,47 +82,50 @@ async def _fetch_tencent_minute_bars(
 async def fetch_5day_minute_bars(
     client: httpx.AsyncClient, item: WatchlistItem, ndays: int = 5
 ) -> list[MinuteBarRow]:
-    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线，东财断连时自动降级腾讯当日分时"""
-    params = {
-        "secid": item.em_secid,
-        "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
-        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-        "ndays": str(ndays),
-    }
-    try:
-        resp = await client.get(EM_TRENDS_URL, params=params, headers=EM_HEADERS, timeout=10.0)
-        resp.raise_for_status()
-        data = resp.json().get("data") or {}
-        trends = data.get("trends") or []
-        rows: list[MinuteBarRow] = []
-        for line in trends:
-            # "2026-11-27 09:31,3.971,3.969,3.977,3.968,12345,49000000.000,3.9700"
-            parts = line.split(",")
-            if len(parts) < 7:
-                continue
-            dt_part = parts[0].split(" ")
-            if len(dt_part) != 2:
-                continue
-            trade_date, hhmm = dt_part[0], dt_part[1][:5]
-            rows.append(
-                MinuteBarRow(
-                    code=item.code,
-                    trade_date=trade_date,
-                    hhmm=hhmm,
-                    open=float(parts[1]),
-                    close=float(parts[2]),
-                    high=float(parts[3]),
-                    low=float(parts[4]),
-                    volume=float(parts[5]) * 100.0,
-                    amount=float(parts[6]),
+    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线，受东财统一 30 分钟熔断保护"""
+    if try_acquire_eastmoney():
+        params = {
+            "secid": item.em_secid,
+            "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
+            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+            "ndays": str(ndays),
+        }
+        try:
+            resp = await client.get(EM_TRENDS_URL, params=params, headers=EM_HEADERS, timeout=10.0)
+            resp.raise_for_status()
+            data = resp.json().get("data") or {}
+            trends = data.get("trends") or []
+            rows: list[MinuteBarRow] = []
+            for line in trends:
+                parts = line.split(",")
+                if len(parts) < 7:
+                    continue
+                dt_part = parts[0].split(" ")
+                if len(dt_part) != 2:
+                    continue
+                trade_date, hhmm = dt_part[0], dt_part[1][:5]
+                rows.append(
+                    MinuteBarRow(
+                        code=item.code,
+                        trade_date=trade_date,
+                        hhmm=hhmm,
+                        open=float(parts[1]),
+                        close=float(parts[2]),
+                        high=float(parts[3]),
+                        low=float(parts[4]),
+                        volume=float(parts[5]) * 100.0,
+                        amount=float(parts[6]),
+                    )
                 )
+            if rows:
+                record_eastmoney_success()
+                return rows
+            record_eastmoney_failure()
+        except Exception as e:
+            record_eastmoney_failure()
+            logger.warning(
+                "Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e
             )
-        if rows:
-            return rows
-    except Exception as e:
-        logger.warning(
-            "Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e
-        )
 
     return await _fetch_tencent_minute_bars(client, item)
 
@@ -136,7 +134,7 @@ async def fetch_daily_klines(
     client: httpx.AsyncClient, secid: str, limit: int = 45
 ) -> list[DailyKlineRow]:
     """拉取不复权日 K 线：日期、开、收、高、低、成交量、成交额、涨跌幅（腾讯主源，东财备选）"""
-    market_code = _secid_to_market_code(secid)
+    market_code = secid_to_market_code(secid)
     try:
         resp = await client.get(
             TENCENT_FQKLINE_URL,
@@ -168,7 +166,7 @@ async def fetch_daily_klines(
     except Exception as e:
         logger.warning("Tencent daily klines failed for %s: %s, trying fallback", secid, e)
 
-    if is_eastmoney_kline_available():
+    if try_acquire_eastmoney():
         params = {
             "secid": secid,
             "fields1": "f1,f2,f3,f4,f5,f6",
@@ -203,9 +201,9 @@ async def fetch_daily_klines(
             if out:
                 record_eastmoney_success()
                 return out
-            trip_eastmoney_kline_cooldown()
+            record_eastmoney_failure(immediate=True)
         except Exception as e:
-            trip_eastmoney_kline_cooldown()
+            record_eastmoney_failure(immediate=True)
             logger.warning("Eastmoney daily klines fallback failed for %s: %s", secid, e)
 
     return []

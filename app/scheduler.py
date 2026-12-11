@@ -42,7 +42,9 @@ class SentinelService:
         self.db = db
         self._transport = transport
         self.detector = AnomalyDetector(db)
-        self.notifier = FeishuNotifier(db, transport=transport)
+        self.notifier = FeishuNotifier(
+            db, transport=transport, client_getter=self.get_http_client
+        )
         self.scheduler = AsyncIOScheduler(timezone=SH_TZ)
         self.broadcaster = SSEBroadcaster()
         self._http_client: httpx.AsyncClient | None = None
@@ -150,8 +152,6 @@ class SentinelService:
             self._http_client = httpx.AsyncClient(**kwargs)
         return self._http_client
 
-    _get_http_client = get_http_client
-
     async def stop(self) -> None:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
@@ -183,7 +183,7 @@ class SentinelService:
     async def refresh_snapshot_now(self, evaluate_alerts: bool = False) -> list[AlertRecord]:
         wl = self.get_watchlist_models()
         quotes, benchmarks, source = await fetch_realtime_quotes(
-            wl, client=self._get_http_client()
+            wl, client=self.get_http_client()
         )
         now = now_cn()
         alerts = self.detector.process_quotes(

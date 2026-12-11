@@ -136,7 +136,7 @@ async def sync_official_shares(
                 kline_map[item.code] = {k["trade_date"]: k for k in kl}
             except Exception as e:
                 logger.warning("Daily kline fetch failed for %s: %s", item.code, e)
-            await asyncio.sleep(0.05 if transport is not None else 0.1)
+            await asyncio.sleep(0.1)
 
         to_save: list[dict[str, Any]] = []
         sse_items = [w for w in enabled if w.exchange == "SH"]
@@ -181,7 +181,7 @@ async def sync_official_shares(
                     )
             except Exception as e:
                 logger.warning("SSE share sync failed for date=%r: %s", target_d, e)
-            await asyncio.sleep(0.02 if transport is not None else 0.18)
+            await asyncio.sleep(0.18)
 
         # 3. 深交所最新官方全量份额（XLSX）
         if szse_items:

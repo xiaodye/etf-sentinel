@@ -10,19 +10,15 @@ import httpx
 from app.calendar_cn import is_trading_time
 from app.db import Database
 from app.fetchers._sources import (
-    EM_HEADERS,
-    EM_KLINE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
     TENCENT_MKLINE_URL,
     KlineBar,
     calc_pct_chg,
-    is_eastmoney_kline_available,
     managed_http_client,
     parse_tencent_kline_rows as _parse_tencent_kline_rows,
     parse_tencent_prec,
-    record_eastmoney_success,
-    trip_eastmoney_kline_cooldown,
+    parse_tencent_qt_amount_yuan,
 )
 from app.models import WatchlistItem
 
@@ -58,35 +54,11 @@ PERIOD_TO_SINA_SCALE: dict[str, str] = {
     "15m": "15",
     "60m": "60",
     "1d": "240",
+    "1w": "1200",
 }
 
 # 内存缓存: (code, period, limit) -> (expire_epoch, bars_list)
 _KLINE_CACHE: dict[tuple[str, str, int], tuple[float, list[KlineBar]]] = {}
-
-
-def _parse_eastmoney_kline_rows(raw_lines: list[str]) -> list[KlineBar]:
-    bars: list[KlineBar] = []
-    for line in raw_lines:
-        p = line.split(",")
-        if len(p) < 9:
-            continue
-        # f51=时间, f52=开, f53=收, f54=高, f55=低, f56=成交量(手), f57=成交额(元), f58=振幅, f59=涨跌幅
-        amt_yuan = float(p[6])
-        bars.append(
-            {
-                "time": p[0],
-                "open": float(p[1]),
-                "close": float(p[2]),
-                "high": float(p[3]),
-                "low": float(p[4]),
-                "volume_lots": float(p[5]),
-                "amount_wan": round(amt_yuan / 10000.0, 1),
-                "amount_yi": round(amt_yuan / 1e8, 2),
-                "pct_chg": float(p[8]),
-                "net_flow_yi": None,
-            }
-        )
-    return bars
 
 
 def _parse_sina_kline_rows(rows: list[dict[str, Any]]) -> list[KlineBar]:
@@ -136,25 +108,6 @@ def _parse_sina_kline_rows(rows: list[dict[str, Any]]) -> list[KlineBar]:
     return bars
 
 
-async def _fetch_eastmoney_klines(
-    client: httpx.AsyncClient, item: WatchlistItem, period: str, limit: int
-) -> list[KlineBar]:
-    klt = PERIOD_TO_KLT[period]
-    params = {
-        "secid": item.em_secid,
-        "fields1": "f1,f2,f3,f4,f5,f6",
-        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59",
-        "klt": klt,
-        "fqt": "1",  # 前复权，消除 ETF 分红与份额拆分造成的假跳空缺口
-        "lmt": str(limit),
-        "end": "20500101",
-    }
-    resp = await client.get(EM_KLINE_URL, params=params, headers=EM_HEADERS, timeout=4.0)
-    resp.raise_for_status()
-    raw_lines = ((resp.json().get("data") or {}).get("klines")) or []
-    return _parse_eastmoney_kline_rows(raw_lines)
-
-
 def _patch_latest_bar_with_tencent_qt(
     bars: list[KlineBar], stock_data: dict[str, Any], market_code: str
 ) -> None:
@@ -183,20 +136,7 @@ def _patch_latest_bar_with_tencent_qt(
     if close_p <= 0:
         return
 
-    amt_yuan = 0.0
-    if "/" in str(qt[35] or ""):
-        sub = str(qt[35]).split("/")
-        if len(sub) >= 3:
-            try:
-                amt_yuan = float(sub[2])
-            except ValueError:
-                amt_yuan = 0.0
-    if amt_yuan <= 0 and len(qt) > 37:
-        try:
-            amt_yuan = float(qt[37]) * 10000.0
-        except (TypeError, ValueError):
-            amt_yuan = 0.0
-
+    amt_yuan = parse_tencent_qt_amount_yuan(qt)
     last["close"] = close_p
     if open_p > 0:
         last["open"] = open_p
@@ -321,19 +261,7 @@ async def fetch_single_kline_series(
             try:
                 bars = await _fetch_sina_klines(client, item, period, limit)
             except Exception as e:
-                logger.warning("Sina kline failed for %s (%s): %s, failing over", item.code, period, e)
-
-        if not bars and is_eastmoney_kline_available(now_ts):
-            try:
-                bars = await _fetch_eastmoney_klines(client, item, period, limit)
-                if bars:
-                    record_eastmoney_success()
-                else:
-                    trip_eastmoney_kline_cooldown()
-                    logger.warning("Eastmoney kline returned empty for %s (%s)", item.code, period)
-            except Exception as e:
-                trip_eastmoney_kline_cooldown()
-                logger.warning("Eastmoney kline failed for %s (%s): %s", item.code, period, e)
+                logger.warning("Sina kline failed for %s (%s): %s", item.code, period, e)
 
         if bars:
             compute_ma_series(bars)

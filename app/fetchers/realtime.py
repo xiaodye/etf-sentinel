@@ -14,9 +14,12 @@ from app.fetchers._sources import (
     EM_FAILURE_THRESHOLD,
     is_eastmoney_available,
     managed_http_client,
+    parse_tencent_qt_amount_yuan,
     record_eastmoney_failure,
     record_eastmoney_success,
     reset_eastmoney_cooldown,
+    secid_to_market_code,
+    try_acquire_eastmoney,
 )
 from app.models import RealtimeQuote, WatchlistItem
 
@@ -30,10 +33,6 @@ EM_REALTIME_TIMEOUT = 2.5
 TENCENT_REALTIME_TIMEOUT = 3.0
 SINA_REALTIME_TIMEOUT = 3.0
 
-# 东财实时与历史共用统一 30 分钟长熔断策略
-EM_REALTIME_FAILURE_THRESHOLD = EM_FAILURE_THRESHOLD
-EM_REALTIME_COOLDOWN_SEC = EM_COOLDOWN_SEC
-
 EM_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://quote.eastmoney.com/",
@@ -44,12 +43,19 @@ SINA_HEADERS = {
 }
 
 
-def is_eastmoney_realtime_available(now_ts: float | None = None) -> bool:
-    return is_eastmoney_available(now_ts)
-
-
-def reset_eastmoney_realtime_cooldown() -> None:
-    reset_eastmoney_cooldown()
+def _build_symbol_maps(
+    watchlist: list[WatchlistItem],
+) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    etf_codes = [item.market_code for item in watchlist]
+    watch_mc_map = {item.market_code: item.code for item in watchlist}
+    bench_codes: list[str] = []
+    bench_lookup: dict[str, str] = {}
+    for grp, b in BENCHMARK_INDICES.items():
+        mc = secid_to_market_code(b["secid"])
+        bench_codes.append(mc)
+        bench_lookup[mc] = grp
+    all_codes = list(dict.fromkeys(etf_codes + bench_codes))
+    return all_codes, watch_mc_map, bench_lookup
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:
@@ -119,24 +125,15 @@ async def fetch_tencent_batch(
     client: httpx.AsyncClient,
     watchlist: list[WatchlistItem],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """腾讯批量行情：提供五档委买/委卖挂单金额 + 内外盘（主动买卖盘），同时作为东财主源故障时的备源"""
-    etf_codes = [item.market_code for item in watchlist]
-    bench_codes = []
-    bench_lookup: dict[str, str] = {}
-    for grp, b in BENCHMARK_INDICES.items():
-        prefix = "sh" if b["secid"].startswith("1.") else "sz"
-        mc = f"{prefix}{b['code']}"
-        bench_codes.append(mc)
-        bench_lookup[mc] = grp
-
-    url = TENCENT_QUOTE_URL + ",".join(list(dict.fromkeys(etf_codes + bench_codes)))
+    """腾讯批量行情主源：提供实时量价、8 大基准指数、五档委买/委卖挂单金额与内外盘"""
+    all_codes, watch_mc_map, bench_lookup = _build_symbol_maps(watchlist)
+    url = TENCENT_QUOTE_URL + ",".join(all_codes)
     resp = await client.get(
         url, headers={"User-Agent": "Mozilla/5.0"}, timeout=TENCENT_REALTIME_TIMEOUT
     )
     resp.raise_for_status()
     text = resp.content.decode("gbk", errors="ignore")
 
-    watch_mc_map = {item.market_code: item.code for item in watchlist}
     etf_map: dict[str, dict[str, Any]] = {}
     bench_map: dict[str, dict[str, Any]] = {}
 
@@ -167,15 +164,7 @@ async def fetch_tencent_batch(
         pct_chg = _safe_float(parts[32])
         high = _safe_float(parts[33])
         low = _safe_float(parts[34])
-
-        # parts[35] 形如 "4.162/30280345/12369926692"
-        amount = 0.0
-        if "/" in parts[35]:
-            sub = parts[35].split("/")
-            if len(sub) >= 3:
-                amount = _safe_float(sub[2])
-        if amount == 0.0:
-            amount = _safe_float(parts[37]) * 10000.0
+        amount = parse_tencent_qt_amount_yuan(parts)
 
         parsed = {
             "code": code,
@@ -206,21 +195,12 @@ async def fetch_sina_batch(
     watchlist: list[WatchlistItem],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """新浪第二备源（同步拉取 8 大基准指数，保证降级后相对溢价计算可用）"""
-    etf_codes = [item.market_code for item in watchlist]
-    bench_codes = []
-    bench_lookup: dict[str, str] = {}
-    for grp, b in BENCHMARK_INDICES.items():
-        prefix = "sh" if b["secid"].startswith("1.") else "sz"
-        mc = f"{prefix}{b['code']}"
-        bench_codes.append(mc)
-        bench_lookup[mc] = grp
-
-    url = SINA_QUOTE_URL + ",".join(list(dict.fromkeys(etf_codes + bench_codes)))
+    all_codes, watch_mc_map, bench_lookup = _build_symbol_maps(watchlist)
+    url = SINA_QUOTE_URL + ",".join(all_codes)
     resp = await client.get(url, headers=SINA_HEADERS, timeout=SINA_REALTIME_TIMEOUT)
     resp.raise_for_status()
     text = resp.content.decode("gbk", errors="ignore")
 
-    watch_mc_map = {item.market_code: item.code for item in watchlist}
     etf_map: dict[str, dict[str, Any]] = {}
     bench_map: dict[str, dict[str, Any]] = {}
 
@@ -285,7 +265,7 @@ async def fetch_realtime_quotes(
     sina_err: Exception | None = None
 
     async with managed_http_client(client=client, transport=transport) as active_client:
-        use_em = is_eastmoney_realtime_available()
+        use_em = try_acquire_eastmoney()
         if use_em:
             em_res, tx_res = await asyncio.gather(
                 fetch_eastmoney_batch(active_client, enabled),

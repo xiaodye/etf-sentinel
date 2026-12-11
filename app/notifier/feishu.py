@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
 from app.db import Database
+from app.fetchers._sources import managed_http_client
 from app.models import AlertRecord
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,11 @@ class FeishuNotifier:
         self,
         db: Database,
         transport: httpx.AsyncBaseTransport | None = None,
+        client_getter: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         self.db = db
         self._transport = transport
+        self._client_getter = client_getter
         self._token: str = ""
         self._token_expires_at: float = 0.0
         self._token_app_id: str = ""
@@ -67,10 +70,10 @@ class FeishuNotifier:
             return False, "飞书凭证未配置完整（需要 App ID、App Secret 与 Receive Open ID）"
 
         try:
-            client_kwargs: dict[str, Any] = {"timeout": 10.0}
-            if self._transport is not None:
-                client_kwargs["transport"] = self._transport
-            async with httpx.AsyncClient(**client_kwargs) as client:
+            shared_client = self._client_getter() if self._client_getter is not None else None
+            async with managed_http_client(
+                client=shared_client, transport=self._transport
+            ) as client:
                 token = await self._get_token(client, app_id, app_secret)
                 resp = await client.post(
                     FEISHU_MSG_URL,
@@ -84,6 +87,7 @@ class FeishuNotifier:
                         "msg_type": "interactive",
                         "content": json.dumps(card, ensure_ascii=False),
                     },
+                    timeout=10.0,
                 )
                 data = resp.json()
                 if resp.status_code != 200 or data.get("code") != 0:

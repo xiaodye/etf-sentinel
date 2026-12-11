@@ -6,20 +6,22 @@ import json
 import httpx
 import pytest
 
-from app.fetchers import realtime as realtime_mod
-from app.fetchers.realtime import (
-    fetch_realtime_quotes,
-    is_eastmoney_realtime_available,
-    reset_eastmoney_realtime_cooldown,
+from app.fetchers import _sources as sources_mod
+from app.fetchers._sources import (
+    EM_COOLDOWN_SEC,
+    EM_FAILURE_THRESHOLD,
+    is_eastmoney_available,
+    reset_eastmoney_cooldown,
 )
+from app.fetchers.realtime import fetch_realtime_quotes
 from app.models import WatchlistItem
 
 
 @pytest.fixture(autouse=True)
 def _reset_em_realtime_circuit() -> None:
-    reset_eastmoney_realtime_cooldown()
+    reset_eastmoney_cooldown()
     yield
-    reset_eastmoney_realtime_cooldown()
+    reset_eastmoney_cooldown()
 
 WATCHLIST = [
     WatchlistItem(
@@ -315,16 +317,23 @@ async def test_all_sources_fail_raises_runtime_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_eastmoney_realtime_circuit_breaker_cooldown_and_recovery(
+async def test_eastmoney_30m_circuit_breaker_single_probe_reopen_and_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import time
+
     em_calls = 0
     em_should_fail = True
+    probe_gate = asyncio.Event()
+    probe_entered = asyncio.Event()
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal em_calls
         if "eastmoney" in request.url.host:
             em_calls += 1
+            if probe_gate.is_set() is False and sources_mod._em_cooldown_until > 0:
+                probe_entered.set()
+                await probe_gate.wait()
             if em_should_fail:
                 raise httpx.ReadTimeout("em timed out")
             return httpx.Response(200, content=json.dumps(_make_em_payload()).encode("utf-8"))
@@ -333,30 +342,49 @@ async def test_eastmoney_realtime_circuit_breaker_cooldown_and_recovery(
         return httpx.Response(500)
 
     transport = httpx.MockTransport(handler)
+    assert EM_COOLDOWN_SEC == 1800.0
 
-    # First 2 consecutive failures trip cooldown
-    for _ in range(realtime_mod.EM_REALTIME_FAILURE_THRESHOLD):
+    # First 2 consecutive failures trip 30-minute cooldown
+    probe_gate.set()
+    for _ in range(EM_FAILURE_THRESHOLD):
         _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
         assert source == "tencent"
 
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
-    assert is_eastmoney_realtime_available() is False
-    assert realtime_mod.EM_REALTIME_COOLDOWN_SEC == 1800.0
+    assert em_calls == EM_FAILURE_THRESHOLD
+    assert is_eastmoney_available() is False
 
     # During 30-min cooldown, Eastmoney must be skipped completely
     _, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
     assert source == "tencent"
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD
+    assert em_calls == EM_FAILURE_THRESHOLD
 
-    # Once cooldown expires, Eastmoney is probed again and recovers
+    # Simulate cooldown expiry -> half-open state: concurrent callers must allow ONLY ONE single probe,
+    # and a failed probe must immediately re-open the 30-minute cooldown on 1 attempt.
+    probe_gate.clear()
+    monkeypatch.setattr(sources_mod, "_em_cooldown_until", time.time() - 1.0)
+
+    t1 = asyncio.create_task(fetch_realtime_quotes(WATCHLIST, transport=transport))
+    await probe_entered.wait()
+    # Second concurrent poll while probe is in flight skips Eastmoney immediately
+    _, _, concurrent_src = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert concurrent_src == "tencent"
+    assert em_calls == EM_FAILURE_THRESHOLD + 1
+
+    probe_gate.set()
+    _, _, failed_probe_src = await t1
+    assert failed_probe_src == "tencent"
+    # Single failed probe immediately re-opened 30m cooldown
+    assert is_eastmoney_available() is False
+    assert sources_mod._em_cooldown_until > time.time() + 1700.0
+
+    # Simulate cooldown expiring again -> probe succeeds and resets circuit
     em_should_fail = False
-    from app.fetchers._sources import reset_eastmoney_cooldown
-
-    reset_eastmoney_cooldown()
-    quotes, _, source = await fetch_realtime_quotes(WATCHLIST, transport=transport)
-    assert source == "tencent+eastmoney"
-    assert em_calls == realtime_mod.EM_REALTIME_FAILURE_THRESHOLD + 1
-    assert is_eastmoney_realtime_available() is True
+    monkeypatch.setattr(sources_mod, "_em_cooldown_until", time.time() - 1.0)
+    quotes, _, recovered_src = await fetch_realtime_quotes(WATCHLIST, transport=transport)
+    assert recovered_src == "tencent+eastmoney"
+    assert em_calls == EM_FAILURE_THRESHOLD + 2
+    assert is_eastmoney_available() is True
+    assert sources_mod._em_cooldown_until == 0.0
     assert next(q for q in quotes if q.code == "510300").main_net_inflow == 95_000_000.0
 
 
