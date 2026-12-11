@@ -73,21 +73,30 @@ def build_preopen_share_report_card(
     db: Database,
     target_date: str | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """08:45 盘前交易所官方份额实锤报告"""
-    trade_date = target_date or db.get_latest_share_date() or latest_completed_trading_day()
+    """08:45 盘前交易所官方份额实锤报告（沪市锚定报告日，深市未更新或跨日缺口显式隔离标注）"""
+    trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day()
     rows = db.get_shares_for_date(trade_date)
     alerts = db.get_alerts(limit=50, trade_date=trade_date)
+    enabled_wl = [w for w in db.get_watchlist() if w.get("enabled", True)]
+    present_codes = {r["code"] for r in rows}
+    missing_items = [w for w in enabled_wl if w["code"] not in present_codes]
 
-    total_net_yi = round(sum(float(r.get("est_net_flow_yi") or 0.0) for r in rows), 2)
+    ok_rows = [r for r in rows if r.get("est_net_flow_yi") is not None]
+    non_ok_rows = [r for r in rows if r.get("est_net_flow_yi") is None]
+
+    total_net_yi = round(sum(float(r["est_net_flow_yi"]) for r in ok_rows), 2)
     total_turnover_yi = round(sum(float(r.get("turnover_yi") or 0.0) for r in rows), 2)
 
-    # 分组汇总
+    # 分组汇总（仅计入有效连续核算的标的）
     by_group: dict[str, float] = {}
-    for r in rows:
+    for r in ok_rows:
         grp = r["index_group"]
-        by_group[grp] = round(by_group.get(grp, 0.0) + float(r.get("est_net_flow_yi") or 0.0), 2)
+        by_group[grp] = round(by_group.get(grp, 0.0) + float(r["est_net_flow_yi"]), 2)
 
-    if total_net_yi >= 30:
+    if not ok_rows:
+        verdict = "⏳ **有效单日净申赎待补齐前值或收盘价，暂不做多空定性**"
+        template = "indigo"
+    elif total_net_yi >= 30:
         verdict = "🔴 **显著净申购（疑似国家队/大资金护盘吸筹）**"
         template = "red"
     elif total_net_yi <= -30:
@@ -104,22 +113,55 @@ def build_preopen_share_report_card(
         template = "indigo"
 
     group_str = " ｜ ".join(f"{k}: **{v:+.1f}亿**" for k, v in sorted(by_group.items()))
+    net_summary_str = f"**{total_net_yi:+.2f} 亿元**" if ok_rows else "**暂无有效单日差值**"
+    coverage_note = ""
+    if missing_items or non_ok_rows:
+        coverage_note = (
+            f"\n⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只"
+            f" ｜ 未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
+        )
+
     headline = (
         f"📅 核对交易日：`{trade_date}`（统计时间 `{now_cn().strftime('%m-%d %H:%M')}`）\n"
         f"定性结论：{verdict}\n"
-        f"核心池合计估算净申赎：**{total_net_yi:+.2f} 亿元**（当日总成交 {total_turnover_yi:.2f} 亿元）\n"
-        f"分指数流向：{group_str or '暂无数据'}"
+        f"核心池合计估算净申赎：{net_summary_str}（当日已披露总成交 {total_turnover_yi:.2f} 亿元）\n"
+        f"分指数流向：{group_str or '暂无有效数据'}"
+        f"{coverage_note}"
     )
 
     detail_lines = ["**各宽基官方份额变动明细（沪深交易所披露）：**"]
-    for r in sorted(rows, key=lambda x: abs(float(x.get("est_net_flow_yi") or 0.0)), reverse=True):
+    for r in sorted(ok_rows, key=lambda x: abs(float(x["est_net_flow_yi"])), reverse=True):
         delta_wan = float(r.get("share_change_wan") or 0.0)
-        net_yi = float(r.get("est_net_flow_yi") or 0.0)
+        net_yi = float(r["est_net_flow_yi"])
         mark = "🔴" if net_yi > 1 else ("🟢" if net_yi < -1 else "⚪")
         detail_lines.append(
             f"{mark} **{r['name']}**(`{r['code']}`)：净流 **{net_yi:+.2f}亿** "
             f"（份额 {delta_wan:+.0f}万份，总份额 {float(r['total_shares_wan'])/10000:.2f}亿份）"
         )
+
+    status_labels = {
+        "gap": "跨日缺口（中间漏同步，未计入单日合计）",
+        "first": "首日基准（无前一日份额对比）",
+        "no_price": "待补收盘价（未计入合计）",
+    }
+    for r in non_ok_rows:
+        st_label = status_labels.get(str(r.get("delta_status")), "未计入合计")
+        detail_lines.append(
+            f"⚪ **{r['name']}**(`{r['code']}`)：**{st_label}** "
+            f"（总份额 {float(r['total_shares_wan'])/10000:.2f}亿份）"
+        )
+
+    sz_latest = db.get_latest_share_date("SZ")
+    for w in missing_items:
+        if w.get("exchange") == "SZ":
+            detail_lines.append(
+                f"⚪ **{w['name']}**(`{w['code']}`)：**深市未更新/缺失**"
+                f"（最新披露至 `{sz_latest or '暂无'}`，未计入合计）"
+            )
+        else:
+            detail_lines.append(
+                f"⚪ **{w['name']}**(`{w['code']}`)：**当日未披露/缺失**（未计入合计）"
+            )
 
     sections = ["\n".join(detail_lines)]
 

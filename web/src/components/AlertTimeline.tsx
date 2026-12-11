@@ -154,6 +154,7 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                         <strong className={`font-mono ${ashareTextClass(a.official_day_flow_yi)}`}>
                           {fmtSigned(a.official_day_flow_yi, 2, " 亿元")}
                         </strong>
+                        {a.official_day_flow_partial ? "（部分标的未更新/缺口）" : ""}
                       </span>
                     ) : (
                       <span>当日官方净申赎：待盘后披露核对</span>

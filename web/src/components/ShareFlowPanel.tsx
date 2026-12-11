@@ -33,8 +33,12 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const syncMutation = useMutation({
     mutationFn: () => sentinelApi.syncShares(5),
     onSuccess: (res) => {
+      const healedText = res.prices_healed ? `，自动修补历史缺价 ${res.prices_healed} 条` : "";
+      const dropText = res.szse_dropped_reason
+        ? `（深交所快照 ${res.szse_raw_date || "--"} 非有效交易日已拦截）`
+        : "";
       toast.success("官方份额同步完成", {
-        description: `更新 ${res.rows_saved} 条记录（上交所 ${res.sse_date || "--"} / 深交所 ${res.szse_date || "--"}）`,
+        description: `更新 ${res.rows_saved} 条记录${healedText}（上交所 ${res.sse_date || "--"} / 深交所 ${res.szse_date || "--"}）${dropText}`,
       });
       void queryClient.invalidateQueries({ queryKey: ["shares-history"] });
       void queryClient.invalidateQueries({ queryKey: ["klines-batch", "1d"] });
@@ -123,13 +127,18 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             type: "bar",
             barMaxWidth: 18,
             itemStyle: { color: upColor },
-            data: daily.map((d) => ({
-              value: d.total_net_flow_yi,
-              itemStyle: {
-                color: d.total_net_flow_yi >= 0 ? upColor : downColor,
-                borderRadius: d.total_net_flow_yi >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
-              },
-            })),
+            data: daily.map((d) => {
+              if (d.total_net_flow_yi === null || d.total_net_flow_yi === undefined) {
+                return { value: null };
+              }
+              return {
+                value: d.total_net_flow_yi,
+                itemStyle: {
+                  color: d.total_net_flow_yi >= 0 ? upColor : downColor,
+                  borderRadius: d.total_net_flow_yi >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
+                },
+              };
+            }),
           },
           {
             name: "区间累计净流(亿)",
@@ -158,7 +167,30 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const daily = data?.daily || [];
   const latestDay = daily.length ? daily[daily.length - 1] : null;
   const breakdown = data?.latest_breakdown || [];
+  const missingLatest = data?.missing_latest_items || [];
   const total30d = latestDay?.cumulative_flow_yi ?? 0;
+
+  const renderDeltaBadge = (status?: string) => {
+    if (status === "gap") {
+      return (
+        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
+          跨日缺口
+        </Chip>
+      );
+    }
+    if (status === "no_price") {
+      return (
+        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
+          待补收盘价
+        </Chip>
+      );
+    }
+    return (
+      <Chip size="sm" variant="soft" className="h-5 px-2 text-[11px] text-muted">
+        首日基准
+      </Chip>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -185,9 +217,17 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
           <div
             className={`mt-1.5 font-mono text-xl font-semibold tabular-nums ${ashareTextClass(latestDay?.total_net_flow_yi)}`}
           >
-            {latestDay ? fmtSigned(latestDay.total_net_flow_yi, 2, " 亿") : "--"}
+            {latestDay && latestDay.total_net_flow_yi !== null
+              ? fmtSigned(latestDay.total_net_flow_yi, 2, " 亿")
+              : latestDay
+                ? "待前值/缺口"
+                : "--"}
           </div>
-          <div className="mt-1 text-xs text-muted">红净申购（护盘）· 绿净赎回（派发）</div>
+          <div className="mt-1 text-xs text-muted">
+            {missingLatest.length > 0
+              ? `深市等 ${missingLatest.length} 只尚未更新至该日（未混入合计）`
+              : "红净申购（护盘）· 绿净赎回（派发）"}
+          </div>
         </Card>
 
         <Card className="rounded-xl border border-border bg-surface p-4 shadow-none">
@@ -304,49 +344,87 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {breakdown.length === 0 ? (
+              {breakdown.length === 0 && missingLatest.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-muted">
                     暂无最新披露日明细记录
                   </td>
                 </tr>
               ) : (
-                breakdown.map((r) => (
-                  <tr key={r.code} className="transition-colors hover:bg-surface-secondary/50">
-                    <td className="px-4 py-2.5">
-                      <span className="font-mono font-semibold text-foreground">{r.code}</span>{" "}
-                      <span className="text-muted">{r.name}</span>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-muted">{r.exchange}</td>
-                    <td className="px-3 py-2.5">
-                      <Chip size="sm" variant="soft" className="h-5 px-2 font-mono text-[11px]">
-                        {r.index_group}
-                      </Chip>
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono">
-                      {(r.total_shares_wan / 10000).toFixed(2)}
-                    </td>
-                    <td
-                      className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(r.share_change_wan)}`}
-                    >
-                      {fmtSigned(r.share_change_wan, 0)}
-                    </td>
-                    <td
-                      className={`px-3 py-2.5 text-right font-mono font-semibold ${ashareTextClass(r.est_net_flow_yi)}`}
-                    >
-                      {fmtSigned(r.est_net_flow_yi, 2)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono">
-                      {Number(r.turnover_yi || 0).toFixed(2)}
-                    </td>
-                    <td
-                      className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(r.pct_chg)}`}
-                    >
-                      {fmtSigned(r.pct_chg, 2, "%")}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-muted">{r.source}</td>
-                  </tr>
-                ))
+                <>
+                  {breakdown.map((r) => (
+                    <tr key={r.code} className="transition-colors hover:bg-surface-secondary/50">
+                      <td className="px-4 py-2.5">
+                        <span className="font-mono font-semibold text-foreground">{r.code}</span>{" "}
+                        <span className="text-muted">{r.name}</span>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-muted">{r.exchange}</td>
+                      <td className="px-3 py-2.5">
+                        <Chip size="sm" variant="soft" className="h-5 px-2 font-mono text-[11px]">
+                          {r.index_group}
+                        </Chip>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono">
+                        {(r.total_shares_wan / 10000).toFixed(2)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(r.share_change_wan)}`}
+                      >
+                        {r.share_change_wan !== null && r.share_change_wan !== undefined
+                          ? fmtSigned(r.share_change_wan, 0)
+                          : renderDeltaBadge(r.delta_status)}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-mono font-semibold ${ashareTextClass(r.est_net_flow_yi)}`}
+                      >
+                        {r.est_net_flow_yi !== null && r.est_net_flow_yi !== undefined
+                          ? fmtSigned(r.est_net_flow_yi, 2)
+                          : renderDeltaBadge(r.delta_status)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono">
+                        {r.close_price > 0 ? Number(r.turnover_yi || 0).toFixed(2) : "--"}
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-mono ${
+                          r.close_price > 0 ? ashareTextClass(r.pct_chg) : "text-muted"
+                        }`}
+                      >
+                        {r.close_price > 0 ? fmtSigned(r.pct_chg, 2, "%") : "--"}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-muted">{r.source}</td>
+                    </tr>
+                  ))}
+                  {missingLatest.map((m) => (
+                    <tr key={m.code} className="bg-surface-secondary/30 text-muted">
+                      <td className="px-4 py-2.5">
+                        <span className="font-mono font-semibold text-foreground">{m.code}</span>{" "}
+                        <span>{m.name}</span>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">{m.exchange}</td>
+                      <td className="px-3 py-2.5">
+                        <Chip size="sm" variant="soft" className="h-5 px-2 font-mono text-[11px]">
+                          {m.index_group}
+                        </Chip>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono">--</td>
+                      <td className="px-3 py-2.5 text-right">
+                        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
+                          {m.exchange === "SZ" ? "深市未更新" : "未披露"}
+                        </Chip>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
+                          {m.exchange === "SZ"
+                            ? `深市未更新(${data?.szse_latest_date || "暂无"})`
+                            : "未披露"}
+                        </Chip>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono">--</td>
+                      <td className="px-3 py-2.5 text-right font-mono">--</td>
+                      <td className="px-4 py-2.5 font-mono">待披露</td>
+                    </tr>
+                  ))}
+                </>
               )}
             </tbody>
           </table>

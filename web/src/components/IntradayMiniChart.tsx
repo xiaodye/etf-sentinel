@@ -367,7 +367,10 @@ export function IntradayMiniChart({
           yAxisIndex: 1,
           barMaxWidth: isLarge ? 10 : 5,
           data: viewBars.map((b) => {
-            const val = b.net_flow_yi ?? 0;
+            if (b.net_flow_yi === null || b.net_flow_yi === undefined) {
+              return { value: null };
+            }
+            const val = b.net_flow_yi;
             return {
               value: val,
               itemStyle: {

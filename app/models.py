@@ -84,10 +84,11 @@ class DailyShareRecord(BaseModel):
     name: str
     exchange: str
     index_group: str
-    total_shares_wan: float        # 总份额（万份）
-    share_change_wan: float = 0.0  # 较前一日份额变化（万份）
+    total_shares_wan: float              # 总份额（万份）
+    share_change_wan: float | None = None  # 较前一日份额变化（万份，首日或跨日缺口为 None）
     close_price: float = 0.0
     pct_chg: float = 0.0
-    turnover_yi: float = 0.0       # 当日成交额（亿元）
-    est_net_flow_yi: float = 0.0   # 估算净申赎金额（亿元）
+    turnover_yi: float = 0.0             # 当日成交额（亿元）
+    est_net_flow_yi: float | None = None # 估算净申赎金额（亿元，首日/缺口/缺价为 None）
+    delta_status: Literal["ok", "first", "gap", "no_price"] = "ok"
     source: str = ""

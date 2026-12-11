@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date, datetime
 import io
 import logging
 import re
@@ -9,7 +10,12 @@ from typing import Any
 import httpx
 import openpyxl
 
-from app.calendar_cn import recent_trading_days
+from app.calendar_cn import (
+    is_trading_day,
+    latest_completed_trading_day,
+    now_cn,
+    recent_trading_days,
+)
 from app.db import Database
 from app.fetchers._sources import managed_http_client
 from app.fetchers.history import fetch_daily_klines
@@ -111,31 +117,76 @@ async def fetch_szse_latest_shares(client: httpx.AsyncClient) -> tuple[str, dict
     return stat_date, shares
 
 
+def validate_szse_stat_date(
+    stat_date: str, now_dt: datetime | None = None
+) -> tuple[bool, str]:
+    """校验深交所官方元数据 subname 日期：必须为合法交易日且不晚于最近已收盘交易日"""
+    s = (stat_date or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        return False, "invalid_date_format"
+    try:
+        parsed_d = date.fromisoformat(s)
+    except ValueError:
+        return False, "invalid_calendar_date"
+    if not is_trading_day(parsed_d):
+        return False, "non_trading_day"
+    max_valid = latest_completed_trading_day(now_dt)
+    if s > max_valid:
+        return False, f"after_latest_completed_trading_day:{max_valid}"
+    return True, ""
+
+
 async def sync_official_shares(
     db: Database,
     watchlist: list[WatchlistItem],
     backfill_days: int = 0,
     client: httpx.AsyncClient | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    now_dt: datetime | None = None,
 ) -> dict[str, Any]:
     """
-    同步沪深交易所官方 ETF 份额，并合并日 K 线收盘价/成交额计算净申赎金额（亿元）。
-    backfill_days > 0 时，会额外回填最近 N 个交易日的上交所历史官方份额！
+    同步沪深交易所官方 ETF 份额，自动修补历史缺价记录并重算净申赎金额（亿元）。
+    backfill_days > 0 时，会额外回填最近 N 个交易日的上交所历史官方份额。
     """
     enabled = [w for w in watchlist if w.enabled]
     if not enabled:
-        return {"rows_saved": 0, "sse_date": "", "szse_date": ""}
+        return {
+            "rows_saved": 0,
+            "prices_healed": 0,
+            "sse_date": "",
+            "szse_date": "",
+            "szse_raw_date": "",
+            "szse_dropped_reason": "",
+        }
 
-    # 1. 先拉每只 ETF 最近日 K 线（用于匹配对应日期的收盘价、涨跌幅、成交额）
+    ref_now = now_dt or now_cn()
+    missing_earliest = db.get_missing_price_share_dates()
+
+    # 1. 拉每只 ETF 日 K 线（若有历史 close_price <= 0 记录，自动放宽 limit 回溯补价）
     kline_map: dict[str, dict[str, dict[str, Any]]] = {}
-    kline_limit = max(10, backfill_days + 10)
+    base_limit = max(10, backfill_days + 10)
+
+    codes_to_fetch: dict[str, str] = {item.code: item.em_secid for item in enabled}
+    for miss_code in missing_earliest:
+        if miss_code not in codes_to_fetch:
+            prefix = "1" if miss_code.startswith(("5", "6")) else "0"
+            codes_to_fetch[miss_code] = f"{prefix}.{miss_code}"
+
     async with managed_http_client(client=client, transport=transport) as active_client:
-        for item in enabled:
+        for code, secid in codes_to_fetch.items():
+            item_limit = base_limit
+            earliest_str = missing_earliest.get(code)
+            if earliest_str:
+                try:
+                    span_days = max(0, (ref_now.date() - date.fromisoformat(earliest_str)).days)
+                    item_limit = min(260, max(base_limit, span_days + 15))
+                except ValueError:
+                    item_limit = max(base_limit, 60)
             try:
-                kl = await fetch_daily_klines(active_client, item.em_secid, limit=kline_limit)
-                kline_map[item.code] = {k["trade_date"]: k for k in kl}
+                kl = await fetch_daily_klines(active_client, secid, limit=item_limit)
+                kline_map[code] = {k["trade_date"]: k for k in kl}
             except Exception as e:
-                logger.warning("Daily kline fetch failed for %s: %s", item.code, e)
+                logger.warning("Daily kline fetch failed for %s: %s", code, e)
             await asyncio.sleep(0.1)
 
         to_save: list[dict[str, Any]] = []
@@ -144,11 +195,13 @@ async def sync_official_shares(
 
         sse_latest_date = ""
         szse_latest_date = ""
+        szse_raw_date = ""
+        szse_dropped_reason = ""
 
         # 2. 上交所最新份额 + 可选历史回填
         dates_to_fetch = [""]
         if backfill_days > 0:
-            dates_to_fetch.extend(recent_trading_days(backfill_days))
+            dates_to_fetch.extend(recent_trading_days(backfill_days, end_date=ref_now.date()))
 
         seen_sse_dates: set[str] = set()
         for target_d in dates_to_fetch:
@@ -171,11 +224,11 @@ async def sync_official_shares(
                             "exchange": "SH",
                             "index_group": item.index_group,
                             "total_shares_wan": round(sse_shares[item.code], 2),
-                            "share_change_wan": 0.0,
+                            "share_change_wan": None,
                             "close_price": float(kl.get("close", 0.0)),
                             "pct_chg": float(kl.get("pct_chg", 0.0)),
                             "turnover_yi": float(kl.get("turnover_yi", 0.0)),
-                            "est_net_flow_yi": 0.0,
+                            "est_net_flow_yi": None,
                             "source": "sse_official",
                         }
                     )
@@ -183,12 +236,21 @@ async def sync_official_shares(
                 logger.warning("SSE share sync failed for date=%r: %s", target_d, e)
             await asyncio.sleep(0.18)
 
-        # 3. 深交所最新官方全量份额（XLSX）
+        # 3. 深交所最新官方全量份额（XLSX）+ subname 交易日准入防护
         if szse_items:
             try:
                 sz_date, sz_shares = await fetch_szse_latest_shares(active_client)
-                szse_latest_date = sz_date
-                if sz_date:
+                szse_raw_date = sz_date
+                valid_sz, reject_reason = validate_szse_stat_date(sz_date, now_dt=ref_now)
+                if not valid_sz:
+                    szse_dropped_reason = reject_reason
+                    logger.warning(
+                        "Dropped SZSE share snapshot due to invalid subname=%r (%s)",
+                        sz_date,
+                        reject_reason,
+                    )
+                else:
+                    szse_latest_date = sz_date
                     for item in szse_items:
                         if item.code not in sz_shares:
                             continue
@@ -201,11 +263,11 @@ async def sync_official_shares(
                                 "exchange": "SZ",
                                 "index_group": item.index_group,
                                 "total_shares_wan": round(sz_shares[item.code], 2),
-                                "share_change_wan": 0.0,
+                                "share_change_wan": None,
                                 "close_price": float(kl.get("close", 0.0)),
                                 "pct_chg": float(kl.get("pct_chg", 0.0)),
                                 "turnover_yi": float(kl.get("turnover_yi", 0.0)),
-                                "est_net_flow_yi": 0.0,
+                                "est_net_flow_yi": None,
                                 "source": "szse_official",
                             }
                         )
@@ -213,10 +275,20 @@ async def sync_official_shares(
                 logger.warning("SZSE share sync failed: %s", e)
 
     saved = db.upsert_daily_shares(to_save)
+    healed = db.heal_missing_share_prices(kline_map)
     logger.info(
-        "Synced official shares: saved=%d, sse_latest=%s, szse_latest=%s",
+        "Synced official shares: saved=%d, healed=%d, sse_latest=%s, szse_latest=%s, szse_dropped=%s",
         saved,
+        healed,
         sse_latest_date,
         szse_latest_date,
+        szse_dropped_reason or "none",
     )
-    return {"rows_saved": saved, "sse_date": sse_latest_date, "szse_date": szse_latest_date}
+    return {
+        "rows_saved": saved,
+        "prices_healed": healed,
+        "sse_date": sse_latest_date,
+        "szse_date": szse_latest_date,
+        "szse_raw_date": szse_raw_date,
+        "szse_dropped_reason": szse_dropped_reason,
+    }

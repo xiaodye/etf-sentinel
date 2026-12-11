@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.calendar_cn import previous_trading_day
 from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
 
 
@@ -271,7 +273,7 @@ class Database:
 
     @staticmethod
     def _recalculate_share_deltas(conn: sqlite3.Connection) -> None:
-        """按每只 ETF 的日期顺序重算 share_change_wan 与 est_net_flow_yi，确保绝对准确"""
+        """按每只 ETF 连续交易日校验重算 share_change_wan 与 est_net_flow_yi；首日/跨日缺口/缺价存 NULL"""
         codes = [r["code"] for r in conn.execute("SELECT DISTINCT code FROM daily_shares").fetchall()]
         for code in codes:
             recs = conn.execute(
@@ -284,20 +286,28 @@ class Database:
                 (code,),
             ).fetchall()
             prev_shares: float | None = None
-            updates = []
+            prev_date: str | None = None
+            updates: list[tuple[float | None, float | None, str, str]] = []
             for r in recs:
+                td = str(r["trade_date"])
                 cur_shares = float(r["total_shares_wan"] or 0.0)
                 price = float(r["close_price"] or 0.0)
-                if prev_shares is not None and prev_shares > 0 and cur_shares > 0:
-                    delta_wan = round(cur_shares - prev_shares, 2)
-                    # 万份 * 元 / 10000 = 亿元
-                    est_yi = round(delta_wan * price / 10000.0, 2) if price > 0 else 0.0
-                else:
-                    delta_wan = 0.0
-                    est_yi = 0.0
-                updates.append((delta_wan, est_yi, r["trade_date"], code))
+                delta_wan: float | None = None
+                est_yi: float | None = None
+
+                if prev_shares is not None and prev_date is not None and cur_shares > 0:
+                    try:
+                        is_contiguous = previous_trading_day(date.fromisoformat(td)) == prev_date
+                    except ValueError:
+                        is_contiguous = False
+                    if is_contiguous:
+                        delta_wan = round(cur_shares - prev_shares, 2)
+                        est_yi = round(delta_wan * price / 10000.0, 2) if price > 0 else None
+
+                updates.append((delta_wan, est_yi, td, code))
                 if cur_shares > 0:
                     prev_shares = cur_shares
+                    prev_date = td
             if updates:
                 conn.executemany(
                     """
@@ -307,6 +317,81 @@ class Database:
                     """,
                     updates,
                 )
+
+    @staticmethod
+    def _attach_delta_status(
+        conn: sqlite3.Connection, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        min_dates = {
+            r["code"]: r["min_d"]
+            for r in conn.execute(
+                "SELECT code, MIN(trade_date) AS min_d FROM daily_shares GROUP BY code"
+            ).fetchall()
+        }
+        for d in rows:
+            if d.get("est_net_flow_yi") is not None:
+                d["delta_status"] = "ok"
+            elif d.get("share_change_wan") is not None:
+                d["delta_status"] = "no_price"
+            elif d.get("trade_date") == min_dates.get(d.get("code")):
+                d["delta_status"] = "first"
+            else:
+                d["delta_status"] = "gap"
+        return rows
+
+    def get_missing_price_share_dates(self) -> dict[str, str]:
+        """返回存在 close_price <= 0 的每只 ETF 及其最早缺价日期"""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT code, MIN(trade_date) AS earliest_date
+                FROM daily_shares
+                WHERE close_price <= 0
+                GROUP BY code
+                """
+            ).fetchall()
+            return {r["code"]: str(r["earliest_date"]) for r in rows if r["earliest_date"]}
+
+    def heal_missing_share_prices(
+        self, kline_map: dict[str, dict[str, dict[str, Any]]]
+    ) -> int:
+        """利用日 K 映射修补库内所有历史 close_price <= 0 的份额记录并重算净申赎"""
+        if not kline_map:
+            return 0
+        with self.connect() as conn:
+            missing_rows = conn.execute(
+                "SELECT trade_date, code FROM daily_shares WHERE close_price <= 0"
+            ).fetchall()
+            updates: list[tuple[float, float, float, str, str]] = []
+            for r in missing_rows:
+                kl = (kline_map.get(r["code"]) or {}).get(r["trade_date"])
+                if not kl:
+                    continue
+                close_p = float(kl.get("close") or 0.0)
+                if close_p <= 0:
+                    continue
+                updates.append(
+                    (
+                        close_p,
+                        float(kl.get("pct_chg") or 0.0),
+                        float(kl.get("turnover_yi") or 0.0),
+                        r["trade_date"],
+                        r["code"],
+                    )
+                )
+            if updates:
+                conn.executemany(
+                    """
+                    UPDATE daily_shares
+                    SET close_price = ?, pct_chg = ?, turnover_yi = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE trade_date = ? AND code = ?
+                    """,
+                    updates,
+                )
+                self._recalculate_share_deltas(conn)
+            return len(updates)
 
     def get_daily_shares_history(self, days: int = 35) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -328,20 +413,42 @@ class Database:
                 """,
                 dates,
             ).fetchall()
-            return [dict(r) for r in rows]
+            return self._attach_delta_status(conn, [dict(r) for r in rows])
 
     def get_shares_for_date(self, trade_date: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM daily_shares WHERE trade_date = ? ORDER BY est_net_flow_yi DESC",
+                """
+                SELECT * FROM daily_shares
+                WHERE trade_date = ?
+                ORDER BY CASE WHEN est_net_flow_yi IS NULL THEN 1 ELSE 0 END ASC,
+                         ABS(COALESCE(est_net_flow_yi, 0)) DESC,
+                         code ASC
+                """,
                 (trade_date,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return self._attach_delta_status(conn, [dict(r) for r in rows])
 
-    def get_latest_share_date(self) -> str | None:
+    def get_latest_share_date(self, exchange: str | None = None) -> str | None:
         with self.connect() as conn:
-            row = conn.execute("SELECT MAX(trade_date) AS d FROM daily_shares").fetchone()
+            if exchange:
+                row = conn.execute(
+                    "SELECT MAX(trade_date) AS d FROM daily_shares WHERE exchange = ?",
+                    (exchange,),
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT MAX(trade_date) AS d FROM daily_shares").fetchone()
             return row["d"] if row and row["d"] else None
+
+    def get_anchor_share_date(self) -> str | None:
+        """盘前实锤与份额看板锚定日期：当启用池包含沪市标的时固定以沪市最新披露日为准"""
+        enabled_wl = [w for w in self.get_watchlist() if w.get("enabled", True)]
+        has_sh_enabled = any(w.get("exchange") == "SH" for w in enabled_wl)
+        if has_sh_enabled:
+            sh_latest = self.get_latest_share_date("SH")
+            if sh_latest:
+                return sh_latest
+        return self.get_latest_share_date()
 
     def upsert_daily_benchmarks(self, rows: list[dict[str, Any]]) -> int:
         if not rows:
