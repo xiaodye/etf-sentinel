@@ -27,27 +27,54 @@ def _clear_kline_cache() -> None:
 
 
 @pytest.mark.asyncio
-async def test_daily_kline_falls_back_to_tencent_when_eastmoney_disconnects() -> None:
+async def test_daily_kline_uses_tencent_primary_and_patches_2dec_qfqday_with_qt_3dec() -> None:
+    em_called = False
     tx_payload = {
         "code": 0,
         "msg": "",
         "data": {
             "sh510300": {
                 "qfqday": [
-                    ["2026-12-04", "4.000", "4.040", "4.050", "3.990", "1000000"],
-                    ["2026-12-07", "4.040", "4.080", "4.090", "4.030", "1200000"],
-                    ["2026-12-08", "4.080", "4.100", "4.120", "4.070", "1500000"],
-                    ["2026-12-09", "4.100", "4.060", "4.110", "4.050", "1100000"],
-                    ["2026-12-10", "4.060", "4.120", "4.140", "4.055", "2000000"],
-                ]
+                    ["2026-12-08", "4.060", "4.088", "4.100", "4.045", "8590663.000"],
+                    ["2026-12-09", "4.071", "4.069", "4.080", "4.056", "5166145.000"],
+                    ["2026-12-10", "4.076", "4.093", "4.135", "4.069", "8300363.000"],
+                    # Live intraday qfqday row rounded to 2 decimals by Tencent
+                    ["2026-12-11", "4.06", "4.07", "4.08", "4.03", "10973909"],
+                ],
+                "qt": {
+                    "sh510300": [
+                        "1",
+                        "沪深300ETF华泰柏瑞",
+                        "510300",
+                        "4.067",  # [3] exact 3-decimal close
+                        "4.093",  # [4] pre_close
+                        "4.060",  # [5] exact 3-decimal open
+                        "10973909",
+                        "6155971",
+                        "4817938",
+                        *["0"] * 21,
+                        "20261211161456",  # [30] timestamp matching 2026-12-11
+                        "-0.026",
+                        "-0.64",  # [32] pct_chg
+                        "4.075",  # [33] exact 3-decimal high
+                        "4.025",  # [34] exact 3-decimal low
+                        "4.067/10973909/4444856259",  # [35] exact yuan turnover
+                        "10973909",
+                        "444486",
+                    ]
+                },
             }
         },
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal em_called
         if "eastmoney" in request.url.host:
-            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+            em_called = True
+            return httpx.Response(503)
         if "gtimg" in request.url.host:
+            param = request.url.params.get("param", "")
+            assert len(param.split(",")) == 6, f"fqkline param must have 6 comma segments: {param}"
             return httpx.Response(200, content=json.dumps(tx_payload).encode("utf-8"))
         return httpx.Response(404)
 
@@ -57,19 +84,19 @@ async def test_daily_kline_falls_back_to_tencent_when_eastmoney_disconnects() ->
             ETF_300,
             period="1d",
             limit=60,
-            share_flow_map={"2026-12-10": 18.5},
+            share_flow_map={"2026-12-11": 18.5},
         )
 
-    assert len(bars) == 5
+    assert em_called is False, "Tencent is primary for K-lines; Eastmoney should not be hit first"
+    assert len(bars) == 4
     last = bars[-1]
-    assert last["time"] == "2026-12-10"
-    assert last["open"] == 4.06
-    assert last["close"] == 4.12
-    assert last["high"] == 4.14
-    assert last["low"] == 4.055
-    assert last["pct_chg"] == pytest.approx(1.48, abs=0.02)
-    assert last["amount_yi"] == pytest.approx(8.24, abs=0.05)
-    assert last["ma5"] == pytest.approx((4.04 + 4.08 + 4.10 + 4.06 + 4.12) / 5, abs=1e-4)
+    assert last["time"] == "2026-12-11"
+    assert last["open"] == 4.060
+    assert last["close"] == 4.067
+    assert last["high"] == 4.075
+    assert last["low"] == 4.025
+    assert last["pct_chg"] == -0.64
+    assert last["amount_yi"] == 44.45
     assert last["net_flow_yi"] == 18.5
 
 
@@ -140,6 +167,15 @@ async def test_history_minute_and_daily_fall_back_to_tencent() -> None:
         if "minute/query" in str(request.url):
             return httpx.Response(200, content=json.dumps(tx_min).encode("utf-8"))
         if "fqkline/get" in str(request.url):
+            param = request.url.params.get("param", "")
+            # Simulate real Tencent fqkline API rejecting 5-segment param without trailing comma
+            if len(param.split(",")) < 6:
+                return httpx.Response(
+                    200,
+                    content=json.dumps(
+                        {"code": 1, "msg": "bad params", "data": {"sh000300": {"version": "16"}}}
+                    ).encode("utf-8"),
+                )
             return httpx.Response(200, content=json.dumps(tx_day).encode("utf-8"))
         return httpx.Response(404)
 
@@ -162,35 +198,83 @@ async def test_history_minute_and_daily_fall_back_to_tencent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_eastmoney_circuit_breaker_shared_between_klines_and_history() -> None:
-    """东财在 klines 熔断后，history.fetch_daily_klines 应直接跳过东财走腾讯"""
-    from app.fetchers.history import fetch_daily_klines
+async def test_service_and_api_share_injected_mock_transport_end_to_end(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SentinelService 与 FastAPI 端点共用注入的 MockTransport，无需打桩内部采集函数"""
+    from fastapi.testclient import TestClient
 
-    em_hits = 0
+    import app.main as main_module
+    from app.db import Database
+    from app.scheduler import SentinelService
+
+    seen_hosts: set[str] = set()
     tx_day = {
+        "code": 0,
         "data": {
             "sh510300": {
-                "qfqday": [["2026-12-10", "4.060", "4.120", "4.140", "4.055", "2000000"]]
+                "qfqday": [["2026-12-10", "4.060", "4.120", "4.140", "4.055", "2000000"]],
+                "day": [["2026-12-10", "4.060", "4.120", "4.140", "4.055", "2000000"]],
             },
             "sh000300": {
                 "day": [["2026-12-10", "4000.0", "4016.95", "4020.0", "3990.0", "120000"]]
             },
-        }
+        },
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal em_hits
-        if "eastmoney" in request.url.host:
-            em_hits += 1
-            raise httpx.RemoteProtocolError("Server disconnected")
-        if "gtimg" in request.url.host:
+        seen_hosts.add(request.url.host)
+        if "fqkline/get" in str(request.url):
+            param = request.url.params.get("param", "")
+            if len(param.split(",")) < 6:
+                return httpx.Response(200, content=b'{"code":1,"msg":"bad params","data":{}}')
             return httpx.Response(200, content=json.dumps(tx_day).encode("utf-8"))
+        if "sse.com.cn" in request.url.host:
+            return httpx.Response(
+                200,
+                content=json.dumps(
+                    {
+                        "result": [
+                            {
+                                "STAT_DATE": "2026-12-10",
+                                "SEC_CODE": "510300",
+                                "TOT_VOL": "5934648.77",
+                            }
+                        ]
+                    }
+                ).encode("utf-8"),
+            )
         return httpx.Response(404)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        bars = await fetch_single_kline_series(client, ETF_300, period="1d", limit=10)
-        day_rows = await fetch_daily_klines(client, "1.000300", limit=10)
+    test_db = Database(tmp_path / "seam.db")
+    test_db.set_config(
+        "watchlist",
+        [
+            {
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "enabled": True,
+                "weight": 1.5,
+            }
+        ],
+    )
+    svc = SentinelService(test_db, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(main_module, "db", test_db)
+    monkeypatch.setattr(main_module, "service", svc)
 
-    assert len(bars) == 1
-    assert len(day_rows) == 1
-    assert em_hits == 1
+    client = TestClient(main_module.app)
+    sync_resp = client.post("/api/shares/sync?backfill_days=0")
+    assert sync_resp.status_code == 200
+    assert sync_resp.json()["sse_date"] == "2026-12-10"
+
+    saved_rows = test_db.get_shares_for_date("2026-12-10")
+    assert len(saved_rows) == 1
+    assert saved_rows[0]["close_price"] == 4.12
+
+    kline_resp = client.get("/api/klines/510300?period=1d&limit=60")
+    assert kline_resp.status_code == 200
+    assert len(kline_resp.json()["bars"]) == 1
+    assert "ifzq.gtimg.cn" in seen_hosts
+    assert "query.sse.com.cn" in seen_hosts

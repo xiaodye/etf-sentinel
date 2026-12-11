@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import logging
 import time
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, AsyncIterator, NamedTuple, TypedDict
+
+import httpx
+
+logger = logging.getLogger(__name__)
 
 EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 EM_HEADERS = {
@@ -18,23 +24,69 @@ TENCENT_HEADERS = {
     "Referer": "https://gu.qq.com/",
 }
 
-# 东财 push2his 共享熔断冷却，避免 klines 与 history 各自重复等待超时
-EM_COOLDOWN_SEC: float = 180.0
-_em_kline_cooldown_until: float = 0.0
+# 东方财富统一 30 分钟长周期熔断冷却（实时与历史共享），减少不可达网络下的无效探测压力
+EM_COOLDOWN_SEC: float = 1800.0
+EM_FAILURE_THRESHOLD: int = 2
+_em_consecutive_failures: int = 0
+_em_cooldown_until: float = 0.0
 
 
-def is_eastmoney_kline_available(now_ts: float | None = None) -> bool:
-    return (time.time() if now_ts is None else now_ts) >= _em_kline_cooldown_until
+def is_eastmoney_available(now_ts: float | None = None) -> bool:
+    return (time.time() if now_ts is None else now_ts) >= _em_cooldown_until
+
+
+def record_eastmoney_success() -> None:
+    global _em_consecutive_failures, _em_cooldown_until
+    _em_consecutive_failures = 0
+    _em_cooldown_until = 0.0
+
+
+def record_eastmoney_failure(
+    duration_sec: float = EM_COOLDOWN_SEC, *, immediate: bool = False
+) -> None:
+    global _em_consecutive_failures, _em_cooldown_until
+    _em_consecutive_failures += 1
+    if immediate or _em_consecutive_failures >= EM_FAILURE_THRESHOLD:
+        _em_cooldown_until = time.time() + duration_sec
+        logger.warning(
+            "Eastmoney failed %d times consecutively, cooling down for %.0fs",
+            _em_consecutive_failures,
+            duration_sec,
+        )
 
 
 def trip_eastmoney_kline_cooldown(duration_sec: float = EM_COOLDOWN_SEC) -> None:
-    global _em_kline_cooldown_until
-    _em_kline_cooldown_until = time.time() + duration_sec
+    record_eastmoney_failure(duration_sec=duration_sec, immediate=True)
 
 
-def reset_eastmoney_kline_cooldown() -> None:
-    global _em_kline_cooldown_until
-    _em_kline_cooldown_until = 0.0
+def reset_eastmoney_cooldown() -> None:
+    global _em_consecutive_failures, _em_cooldown_until
+    _em_consecutive_failures = 0
+    _em_cooldown_until = 0.0
+
+
+is_eastmoney_kline_available = is_eastmoney_available
+reset_eastmoney_kline_cooldown = reset_eastmoney_cooldown
+
+
+def get_eastmoney_cooldown_remaining(now_ts: float | None = None) -> float:
+    now_val = time.time() if now_ts is None else now_ts
+    return max(0.0, _em_cooldown_until - now_val)
+
+
+@asynccontextmanager
+async def managed_http_client(
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    if client is not None:
+        yield client
+        return
+    kwargs: dict[str, Any] = {"follow_redirects": True}
+    if transport is not None:
+        kwargs["transport"] = transport
+    async with httpx.AsyncClient(**kwargs) as temp_client:
+        yield temp_client
 
 
 class MinuteBarRow(NamedTuple):

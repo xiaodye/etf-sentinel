@@ -216,7 +216,9 @@ async def get_klines_batch_api(period: str = "1d", limit: int = 160) -> dict[str
         raise HTTPException(status_code=400, detail=f"不支持的 K 线周期: {period}")
     lim = min(260, max(60, limit))
     wl = service.get_watchlist_models()
-    items = await fetch_klines_batch(db, wl, period=period, limit=lim)
+    items = await fetch_klines_batch(
+        db, wl, period=period, limit=lim, client=service.get_http_client()
+    )
     return {"period": period, "items": items}
 
 
@@ -236,13 +238,14 @@ async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) 
             if row["code"] == code:
                 flow_map[row["trade_date"]] = float(row.get("est_net_flow_yi") or 0.0)
 
-    import httpx
-
     try:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            bars = await fetch_single_kline_series(
-                client, item, period=period, limit=min(300, max(60, limit)), share_flow_map=flow_map
-            )
+        bars = await fetch_single_kline_series(
+            service.get_http_client(),
+            item,
+            period=period,
+            limit=min(300, max(60, limit)),
+            share_flow_map=flow_map,
+        )
     except Exception as e:
         logger.warning("Fetch single kline failed for %s (%s): %s", code, period, e)
         bars = []
@@ -297,7 +300,12 @@ async def get_shares_history(days: int = 35) -> dict[str, Any]:
 @app.post("/api/shares/sync")
 async def trigger_share_sync(backfill_days: int = 5) -> dict[str, Any]:
     wl = service.get_watchlist_models()
-    res = await sync_official_shares(db, wl, backfill_days=min(30, max(0, backfill_days)))
+    res = await sync_official_shares(
+        db,
+        wl,
+        backfill_days=min(30, max(0, backfill_days)),
+        client=service.get_http_client(),
+    )
     service.last_share_sync = res
     return {"ok": True, **res}
 

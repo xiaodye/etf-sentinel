@@ -18,8 +18,10 @@ from app.fetchers._sources import (
     KlineBar,
     calc_pct_chg,
     is_eastmoney_kline_available,
+    managed_http_client,
     parse_tencent_kline_rows as _parse_tencent_kline_rows,
     parse_tencent_prec,
+    record_eastmoney_success,
     trip_eastmoney_kline_cooldown,
 )
 from app.models import WatchlistItem
@@ -153,6 +155,63 @@ async def _fetch_eastmoney_klines(
     return _parse_eastmoney_kline_rows(raw_lines)
 
 
+def _patch_latest_bar_with_tencent_qt(
+    bars: list[KlineBar], stock_data: dict[str, Any], market_code: str
+) -> None:
+    """用同响应附带的 qt 实时快照修正腾讯 qfqday 当日尾棒的两位小数四舍五入与估算成交额"""
+    if not bars:
+        return
+    qt = (stock_data.get("qt") or {}).get(market_code)
+    if not isinstance(qt, list) or len(qt) < 36:
+        return
+    raw_ts = str(qt[30] or "").strip()
+    if len(raw_ts) < 8 or not raw_ts[:8].isdigit():
+        return
+    qt_date = f"{raw_ts[:4]}-{raw_ts[4:6]}-{raw_ts[6:8]}"
+    last = bars[-1]
+    if last["time"][:10] != qt_date:
+        return
+    try:
+        close_p = float(qt[3])
+        open_p = float(qt[5])
+        high_p = float(qt[33])
+        low_p = float(qt[34])
+        vol_lots = float(qt[6])
+        pct_chg = float(qt[32])
+    except (TypeError, ValueError):
+        return
+    if close_p <= 0:
+        return
+
+    amt_yuan = 0.0
+    if "/" in str(qt[35] or ""):
+        sub = str(qt[35]).split("/")
+        if len(sub) >= 3:
+            try:
+                amt_yuan = float(sub[2])
+            except ValueError:
+                amt_yuan = 0.0
+    if amt_yuan <= 0 and len(qt) > 37:
+        try:
+            amt_yuan = float(qt[37]) * 10000.0
+        except (TypeError, ValueError):
+            amt_yuan = 0.0
+
+    last["close"] = close_p
+    if open_p > 0:
+        last["open"] = open_p
+    if high_p > 0:
+        last["high"] = high_p
+    if low_p > 0:
+        last["low"] = low_p
+    if vol_lots > 0:
+        last["volume_lots"] = vol_lots
+    last["pct_chg"] = pct_chg
+    if amt_yuan > 0:
+        last["amount_wan"] = round(amt_yuan / 10000.0, 1)
+        last["amount_yi"] = round(amt_yuan / 1e8, 2)
+
+
 async def _fetch_tencent_klines(
     client: httpx.AsyncClient, item: WatchlistItem, period: str, limit: int
 ) -> list[KlineBar]:
@@ -182,7 +241,10 @@ async def _fetch_tencent_klines(
     resp.raise_for_status()
     stock_data = (resp.json().get("data") or {}).get(item.market_code) or {}
     rows = stock_data.get(f"qfq{fq_key}") or stock_data.get(fq_key) or []
-    return _parse_tencent_kline_rows(rows, prec=parse_tencent_prec(stock_data))
+    bars = _parse_tencent_kline_rows(rows, prec=parse_tencent_prec(stock_data))
+    if fq_key == "day":
+        _patch_latest_bar_with_tencent_qt(bars, stock_data, item.market_code)
+    return bars
 
 
 async def _fetch_sina_klines(
@@ -250,27 +312,28 @@ async def fetch_single_kline_series(
         bars: list[KlineBar] = [dict(b) for b in cached[1]]  # type: ignore[misc]
     else:
         bars = []
-        if is_eastmoney_kline_available(now_ts):
-            try:
-                bars = await _fetch_eastmoney_klines(client, item, period, limit)
-                if not bars:
-                    trip_eastmoney_kline_cooldown()
-                    logger.warning("Eastmoney kline returned empty for %s (%s), failing over", item.code, period)
-            except Exception as e:
-                trip_eastmoney_kline_cooldown()
-                logger.warning("Eastmoney kline failed for %s (%s): %s, failing over", item.code, period, e)
-
-        if not bars:
-            try:
-                bars = await _fetch_tencent_klines(client, item, period, limit)
-            except Exception as e:
-                logger.warning("Tencent kline failed for %s (%s): %s", item.code, period, e)
+        try:
+            bars = await _fetch_tencent_klines(client, item, period, limit)
+        except Exception as e:
+            logger.warning("Tencent kline failed for %s (%s): %s, failing over", item.code, period, e)
 
         if not bars and period in PERIOD_TO_SINA_SCALE:
             try:
                 bars = await _fetch_sina_klines(client, item, period, limit)
             except Exception as e:
-                logger.warning("Sina kline failed for %s (%s): %s", item.code, period, e)
+                logger.warning("Sina kline failed for %s (%s): %s, failing over", item.code, period, e)
+
+        if not bars and is_eastmoney_kline_available(now_ts):
+            try:
+                bars = await _fetch_eastmoney_klines(client, item, period, limit)
+                if bars:
+                    record_eastmoney_success()
+                else:
+                    trip_eastmoney_kline_cooldown()
+                    logger.warning("Eastmoney kline returned empty for %s (%s)", item.code, period)
+            except Exception as e:
+                trip_eastmoney_kline_cooldown()
+                logger.warning("Eastmoney kline failed for %s (%s): %s", item.code, period, e)
 
         if bars:
             compute_ma_series(bars)
@@ -290,6 +353,8 @@ async def fetch_klines_batch(
     watchlist: list[WatchlistItem],
     period: str = "1d",
     limit: int = 160,
+    client: httpx.AsyncClient | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, dict[str, Any]]:
     enabled = [w for w in watchlist if w.enabled]
     if not enabled:
@@ -306,13 +371,13 @@ async def fetch_klines_batch(
     sem = asyncio.Semaphore(4)
     out: dict[str, dict[str, Any]] = {}
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with managed_http_client(client=client, transport=transport) as active_client:
 
         async def _worker(item: WatchlistItem) -> None:
             async with sem:
                 try:
                     bars = await fetch_single_kline_series(
-                        client,
+                        active_client,
                         item,
                         period=period,
                         limit=limit,
