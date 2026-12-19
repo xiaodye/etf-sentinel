@@ -12,14 +12,14 @@ import openpyxl
 
 from app.calendar_cn import (
     is_trading_day,
-    latest_completed_trading_day,
+    latest_closed_trading_day,
     now_cn,
     recent_trading_days,
 )
 from app.db import Database
 from app.fetchers._sources import managed_http_client
 from app.fetchers.history import fetch_daily_klines
-from app.models import WatchlistItem
+from app.models import DailyShareRecord, WatchlistItem, code_to_em_secid
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ async def fetch_szse_latest_shares(client: httpx.AsyncClient) -> tuple[str, dict
 def validate_szse_stat_date(
     stat_date: str, now_dt: datetime | None = None
 ) -> tuple[bool, str]:
-    """校验深交所官方元数据 subname 日期：必须为合法交易日且不晚于最近已收盘交易日"""
+    """校验深交所官方元数据 subname 日期：必须为合法交易日且不晚于最近严格已收盘（>=15:00）交易日"""
     s = (stat_date or "").strip()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
         return False, "invalid_date_format"
@@ -130,10 +130,52 @@ def validate_szse_stat_date(
         return False, "invalid_calendar_date"
     if not is_trading_day(parsed_d):
         return False, "non_trading_day"
-    max_valid = latest_completed_trading_day(now_dt)
+    max_valid = latest_closed_trading_day(now_dt)
     if s > max_valid:
-        return False, f"after_latest_completed_trading_day:{max_valid}"
+        return False, f"after_latest_closed_trading_day:{max_valid}"
     return True, ""
+
+
+def _build_share_row(
+    trade_date: str,
+    item: WatchlistItem,
+    total_shares_wan: float,
+    kl: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    rec = DailyShareRecord(
+        trade_date=trade_date,
+        code=item.code,
+        name=item.name,
+        exchange=item.exchange,
+        index_group=item.index_group,
+        total_shares_wan=round(total_shares_wan, 2),
+        share_change_wan=None,
+        close_price=float(kl.get("close", 0.0)),
+        pct_chg=float(kl.get("pct_chg", 0.0)),
+        turnover_yi=float(kl.get("turnover_yi", 0.0)),
+        est_net_flow_yi=None,
+        source=source,
+    )
+    return rec.model_dump(exclude={"delta_status"})
+
+
+def _build_sync_summary(
+    rows_saved: int = 0,
+    prices_healed: int = 0,
+    sse_date: str = "",
+    szse_date: str = "",
+    szse_raw_date: str = "",
+    szse_dropped_reason: str = "",
+) -> dict[str, Any]:
+    return {
+        "rows_saved": rows_saved,
+        "prices_healed": prices_healed,
+        "sse_date": sse_date,
+        "szse_date": szse_date,
+        "szse_raw_date": szse_raw_date,
+        "szse_dropped_reason": szse_dropped_reason,
+    }
 
 
 async def sync_official_shares(
@@ -150,14 +192,8 @@ async def sync_official_shares(
     """
     enabled = [w for w in watchlist if w.enabled]
     if not enabled:
-        return {
-            "rows_saved": 0,
-            "prices_healed": 0,
-            "sse_date": "",
-            "szse_date": "",
-            "szse_raw_date": "",
-            "szse_dropped_reason": "",
-        }
+        db.recalculate_all_share_deltas()
+        return _build_sync_summary()
 
     ref_now = now_dt or now_cn()
     missing_earliest = db.get_missing_price_share_dates()
@@ -169,8 +205,7 @@ async def sync_official_shares(
     codes_to_fetch: dict[str, str] = {item.code: item.em_secid for item in enabled}
     for miss_code in missing_earliest:
         if miss_code not in codes_to_fetch:
-            prefix = "1" if miss_code.startswith(("5", "6")) else "0"
-            codes_to_fetch[miss_code] = f"{prefix}.{miss_code}"
+            codes_to_fetch[miss_code] = code_to_em_secid(miss_code)
 
     async with managed_http_client(client=client, transport=transport) as active_client:
         for code, secid in codes_to_fetch.items():
@@ -217,20 +252,7 @@ async def sync_official_shares(
                         continue
                     kl = (kline_map.get(item.code) or {}).get(actual_d, {})
                     to_save.append(
-                        {
-                            "trade_date": actual_d,
-                            "code": item.code,
-                            "name": item.name,
-                            "exchange": "SH",
-                            "index_group": item.index_group,
-                            "total_shares_wan": round(sse_shares[item.code], 2),
-                            "share_change_wan": None,
-                            "close_price": float(kl.get("close", 0.0)),
-                            "pct_chg": float(kl.get("pct_chg", 0.0)),
-                            "turnover_yi": float(kl.get("turnover_yi", 0.0)),
-                            "est_net_flow_yi": None,
-                            "source": "sse_official",
-                        }
+                        _build_share_row(actual_d, item, sse_shares[item.code], kl, "sse_official")
                     )
             except Exception as e:
                 logger.warning("SSE share sync failed for date=%r: %s", target_d, e)
@@ -256,26 +278,17 @@ async def sync_official_shares(
                             continue
                         kl = (kline_map.get(item.code) or {}).get(sz_date, {})
                         to_save.append(
-                            {
-                                "trade_date": sz_date,
-                                "code": item.code,
-                                "name": item.name,
-                                "exchange": "SZ",
-                                "index_group": item.index_group,
-                                "total_shares_wan": round(sz_shares[item.code], 2),
-                                "share_change_wan": None,
-                                "close_price": float(kl.get("close", 0.0)),
-                                "pct_chg": float(kl.get("pct_chg", 0.0)),
-                                "turnover_yi": float(kl.get("turnover_yi", 0.0)),
-                                "est_net_flow_yi": None,
-                                "source": "szse_official",
-                            }
+                            _build_share_row(
+                                sz_date, item, sz_shares[item.code], kl, "szse_official"
+                            )
                         )
             except Exception as e:
                 logger.warning("SZSE share sync failed: %s", e)
 
     saved = db.upsert_daily_shares(to_save)
     healed = db.heal_missing_share_prices(kline_map)
+    if saved == 0 and healed == 0:
+        db.recalculate_all_share_deltas()
     logger.info(
         "Synced official shares: saved=%d, healed=%d, sse_latest=%s, szse_latest=%s, szse_dropped=%s",
         saved,
@@ -284,11 +297,11 @@ async def sync_official_shares(
         szse_latest_date,
         szse_dropped_reason or "none",
     )
-    return {
-        "rows_saved": saved,
-        "prices_healed": healed,
-        "sse_date": sse_latest_date,
-        "szse_date": szse_latest_date,
-        "szse_raw_date": szse_raw_date,
-        "szse_dropped_reason": szse_dropped_reason,
-    }
+    return _build_sync_summary(
+        rows_saved=saved,
+        prices_healed=healed,
+        sse_date=sse_latest_date,
+        szse_date=szse_latest_date,
+        szse_raw_date=szse_raw_date,
+        szse_dropped_reason=szse_dropped_reason,
+    )

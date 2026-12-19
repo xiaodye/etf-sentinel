@@ -192,8 +192,22 @@ def test_szse_invalid_weekend_subname_is_dropped_and_recorded(
     body = res.json()
     assert body["szse_date"] == ""
     assert body["szse_raw_date"] == "2026-12-12"
-    assert body["szse_dropped_reason"] != ""
+    assert body["szse_dropped_reason"] == "non_trading_day"
     assert test_db.get_shares_for_date("2026-12-12") == []
+
+    # Intraday sync (10:30 before 15:00 close) must also reject today's unclosed trading day!
+    from app.fetchers.shares import validate_szse_stat_date
+
+    ok_intraday, reason_intraday = validate_szse_stat_date(
+        "2026-12-11", now_dt=datetime(2026, 12, 11, 10, 30, 0, tzinfo=SH_TZ)
+    )
+    assert ok_intraday is False
+    assert reason_intraday.startswith("after_latest_closed_trading_day:")
+
+    ok_postclose, _ = validate_szse_stat_date(
+        "2026-12-11", now_dt=datetime(2026, 12, 11, 15, 5, 0, tzinfo=SH_TZ)
+    )
+    assert ok_postclose is True
 
 
 def test_cross_day_gap_cumulative_bridge_and_preopen_sse_date_anchor(
@@ -406,8 +420,83 @@ def test_cross_day_gap_cumulative_bridge_and_preopen_sse_date_anchor(
     assert kl[0]["net_flow_yi"] is None
     assert kl[1]["net_flow_yi"] is None
 
+    # Rolling window (days=2 -> 12-10 and 12-11): day-0 (12-10) already has ok flow (+20.5) which must be counted!
+    rolling = client.get("/api/shares/history?days=2").json()
+    rolling_by_day = {d["trade_date"]: d for d in rolling["daily"]}
+    assert rolling_by_day["2026-12-10"]["cumulative_flow_yi"] == 20.5
+
     # Alerts official_day_flow_yi: None on 12-08 (all first/null), 20.5 with partial=True on 12-10
     alerts = {a["trade_date"]: a for a in client.get("/api/alerts").json()["alerts"]}
     assert alerts["2026-12-08"]["official_day_flow_yi"] is None
     assert alerts["2026-12-10"]["official_day_flow_yi"] == 20.5
     assert alerts["2026-12-10"]["official_day_flow_partial"] is True
+
+
+def test_cumulative_flow_bridges_across_intermediate_unpriced_row(tmp_path: Path) -> None:
+    from app.engine.reports import build_shares_history_payload
+    from app.models import WatchlistItem
+
+    test_db = Database(tmp_path / "unpriced_bridge.db")
+    wl = [
+        WatchlistItem(
+            code="510300",
+            name="沪深300ETF华泰柏瑞",
+            exchange="SH",
+            index_group="HS300",
+            enabled=True,
+        )
+    ]
+    # 12-08: 1,000,000 wan @ 4.00 (first)
+    # 12-09: 1,050,000 wan @ 0.00 (no_price -> +50,000 wan unpriced)
+    # 12-10: 1,100,000 wan @ 4.00 (ok single-day +20.0 yi, cumulative must bridge full +100,000 * 4.00 = +40.0 yi!)
+    test_db.upsert_daily_shares(
+        [
+            {
+                "trade_date": "2026-12-08",
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 1000000.0,
+                "share_change_wan": None,
+                "close_price": 4.0,
+                "pct_chg": 0.0,
+                "turnover_yi": 10.0,
+                "est_net_flow_yi": None,
+                "source": "sse_official",
+            },
+            {
+                "trade_date": "2026-12-09",
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 1050000.0,
+                "share_change_wan": None,
+                "close_price": 0.0,
+                "pct_chg": 0.0,
+                "turnover_yi": 0.0,
+                "est_net_flow_yi": None,
+                "source": "sse_official",
+            },
+            {
+                "trade_date": "2026-12-10",
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 1100000.0,
+                "share_change_wan": None,
+                "close_price": 4.0,
+                "pct_chg": 0.0,
+                "turnover_yi": 10.0,
+                "est_net_flow_yi": None,
+                "source": "sse_official",
+            },
+        ]
+    )
+    payload = build_shares_history_payload(test_db, wl, {}, days=10)
+    by_day = {d["trade_date"]: d for d in payload["daily"]}
+    assert by_day["2026-12-09"]["total_net_flow_yi"] is None
+    assert by_day["2026-12-10"]["total_net_flow_yi"] == 20.0
+    assert by_day["2026-12-10"]["cumulative_flow_yi"] == 40.0

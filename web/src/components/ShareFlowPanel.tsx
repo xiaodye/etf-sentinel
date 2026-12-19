@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Chip, Spinner, toast } from "@heroui/react";
 import { DatabaseBackup, FileBarChart2, RefreshCw, Send } from "lucide-react";
 import { sentinelApi } from "../lib/api";
-import { CHART_MONO_FONT, getChartPalette } from "../lib/chartTheme";
+import { CHART_MONO_FONT, getChartPalette, toSignedBarPoint } from "../lib/chartTheme";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import { useTriggerReport } from "../lib/useTriggerReport";
 
@@ -34,8 +34,14 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
     mutationFn: () => sentinelApi.syncShares(5),
     onSuccess: (res) => {
       const healedText = res.prices_healed ? `，自动修补历史缺价 ${res.prices_healed} 条` : "";
-      const dropText = res.szse_dropped_reason
-        ? `（深交所快照 ${res.szse_raw_date || "--"} 非有效交易日已拦截）`
+      const dropReason = res.szse_dropped_reason || "";
+      const dropLabel = dropReason.startsWith("after_latest_closed")
+        ? "盘中未收盘或超前日期"
+        : dropReason === "non_trading_day"
+          ? "非交易日"
+          : "日期异常";
+      const dropText = dropReason
+        ? `（深交所快照 ${res.szse_raw_date || "--"} ${dropLabel}已拦截）`
         : "";
       toast.success("官方份额同步完成", {
         description: `更新 ${res.rows_saved} 条记录${healedText}（上交所 ${res.sse_date || "--"} / 深交所 ${res.szse_date || "--"}）${dropText}`,
@@ -127,18 +133,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             type: "bar",
             barMaxWidth: 18,
             itemStyle: { color: upColor },
-            data: daily.map((d) => {
-              if (d.total_net_flow_yi === null || d.total_net_flow_yi === undefined) {
-                return { value: null };
-              }
-              return {
-                value: d.total_net_flow_yi,
-                itemStyle: {
-                  color: d.total_net_flow_yi >= 0 ? upColor : downColor,
-                  borderRadius: d.total_net_flow_yi >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
-                },
-              };
-            }),
+            data: daily.map((d) => toSignedBarPoint(d.total_net_flow_yi, upColor, downColor, true)),
           },
           {
             name: "区间累计净流(亿)",
@@ -165,10 +160,26 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   }, [data, isDark]);
 
   const daily = data?.daily || [];
-  const latestDay = daily.length ? daily[daily.length - 1] : null;
+  const latestDay =
+    (data?.latest_date ? daily.find((d) => d.trade_date === data.latest_date) : null) ||
+    (daily.length ? daily[daily.length - 1] : null);
   const breakdown = data?.latest_breakdown || [];
   const missingLatest = data?.missing_latest_items || [];
-  const total30d = latestDay?.cumulative_flow_yi ?? 0;
+  const total30d = (daily.length ? daily[daily.length - 1].cumulative_flow_yi : null) ?? 0;
+  const hasMissingSz = missingLatest.some((m) => m.exchange === "SZ");
+  const missingSummaryText = hasMissingSz
+    ? `深市等 ${missingLatest.length} 只该日缺失/未更新（未混入合计）`
+    : `${missingLatest.length} 只标的该日未披露（未混入合计）`;
+
+  const formatMissingLabel = (exchange: string, withDate = false) => {
+    if (exchange !== "SZ") return "当日未披露";
+    const szLatest = data?.szse_latest_date;
+    const anchor = data?.latest_date;
+    if (szLatest && anchor && szLatest > anchor) {
+      return withDate ? `深市该日缺失(最新${szLatest})` : "深市该日缺失";
+    }
+    return withDate ? `深市未更新(${szLatest || "暂无"})` : "深市未更新";
+  };
 
   const renderDeltaBadge = (status?: string) => {
     if (status === "gap") {
@@ -225,7 +236,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
           </div>
           <div className="mt-1 text-xs text-muted">
             {missingLatest.length > 0
-              ? `深市等 ${missingLatest.length} 只尚未更新至该日（未混入合计）`
+              ? missingSummaryText
               : "红净申购（护盘）· 绿净赎回（派发）"}
           </div>
         </Card>
@@ -409,14 +420,12 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
                       <td className="px-3 py-2.5 text-right font-mono">--</td>
                       <td className="px-3 py-2.5 text-right">
                         <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-                          {m.exchange === "SZ" ? "深市未更新" : "未披露"}
+                          {formatMissingLabel(m.exchange, false)}
                         </Chip>
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-                          {m.exchange === "SZ"
-                            ? `深市未更新(${data?.szse_latest_date || "暂无"})`
-                            : "未披露"}
+                          {formatMissingLabel(m.exchange, true)}
                         </Chip>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono">--</td>

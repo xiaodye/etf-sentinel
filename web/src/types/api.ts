@@ -169,6 +169,15 @@ export interface MissingShareWatchlistItem {
   index_group: string;
 }
 
+export interface ShareSyncSummary {
+  rows_saved?: number;
+  prices_healed?: number;
+  sse_date?: string;
+  szse_date?: string;
+  szse_raw_date?: string;
+  szse_dropped_reason?: string;
+}
+
 export interface SharesHistoryResponse {
   latest_date: string | null;
   sse_latest_date?: string | null;
@@ -176,14 +185,7 @@ export interface SharesHistoryResponse {
   daily: DailyShareAgg[];
   latest_breakdown: ShareBreakdownRow[];
   missing_latest_items?: MissingShareWatchlistItem[];
-  last_sync?: {
-    rows_saved?: number;
-    prices_healed?: number;
-    sse_date?: string;
-    szse_date?: string;
-    szse_raw_date?: string;
-    szse_dropped_reason?: string;
-  };
+  last_sync?: ShareSyncSummary;
 }
 
 export interface AlertItem {

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.calendar_cn import latest_completed_trading_day, market_status_label, now_cn
 from app.config import BENCHMARK_INDICES, settings
 from app.db import db
+from app.engine.reports import attach_official_day_flows_to_alerts, build_shares_history_payload
 from app.fetchers.klines import PERIOD_TO_KLT, fetch_klines_batch, fetch_single_kline_series
 from app.fetchers.shares import sync_official_shares
 from app.models import WatchlistItem
@@ -254,104 +255,12 @@ async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) 
 
 @app.get("/api/shares/history")
 async def get_shares_history(days: int = 35) -> dict[str, Any]:
-    all_rows = db.get_daily_shares_history(days=days + 2)
-    anchor_date = db.get_anchor_share_date()
-    sse_latest_date = db.get_latest_share_date("SH")
-    szse_latest_date = db.get_latest_share_date("SZ")
-    rows = [r for r in all_rows if not anchor_date or r["trade_date"] <= anchor_date]
-    distinct_dates = sorted({r["trade_date"] for r in rows})
-    if len(distinct_dates) > days:
-        keep_dates = set(distinct_dates[-days:])
-        rows = [r for r in rows if r["trade_date"] in keep_dates]
-
-    hs300 = db.get_benchmark_history("000300", days=days + 10)
-    hs300_map = {b["trade_date"]: b for b in hs300}
-
-    # 按日期聚合每日总净申赎（仅汇总有效非空行）与跨日缺口桥接累计净流
-    by_date: dict[str, dict[str, Any]] = {}
-    day_cum_delta: dict[str, float] = {}
-    last_window_shares: dict[str, float] = {}
-
-    for r in rows:
-        d = r["trade_date"]
-        code = r["code"]
-        item = by_date.setdefault(
-            d,
-            {
-                "trade_date": d,
-                "total_net_flow_yi": 0.0,
-                "total_turnover_yi": 0.0,
-                "valid_count": 0,
-                "gap_count": 0,
-                "groups": {},
-                "hs300_close": (hs300_map.get(d) or {}).get("close_price"),
-                "hs300_pct": (hs300_map.get(d) or {}).get("pct_chg"),
-            },
-        )
-        to = float(r.get("turnover_yi") or 0.0)
-        item["total_turnover_yi"] = round(item["total_turnover_yi"] + to, 2)
-        cur_shares = float(r.get("total_shares_wan") or 0.0)
-        close_p = float(r.get("close_price") or 0.0)
-        raw_net = r.get("est_net_flow_yi")
-        status = r.get("delta_status")
-
-        if raw_net is not None:
-            net = float(raw_net)
-            grp = r["index_group"]
-            item["total_net_flow_yi"] = round(item["total_net_flow_yi"] + net, 2)
-            item["valid_count"] += 1
-            item["groups"][grp] = round(item["groups"].get(grp, 0.0) + net, 2)
-            if code in last_window_shares:
-                day_cum_delta[d] = round(day_cum_delta.get(d, 0.0) + net, 2)
-        else:
-            if status == "gap":
-                item["gap_count"] += 1
-                if code in last_window_shares and cur_shares > 0 and close_p > 0:
-                    bridged_yi = round(
-                        (cur_shares - last_window_shares[code]) * close_p / 10000.0, 2
-                    )
-                    day_cum_delta[d] = round(day_cum_delta.get(d, 0.0) + bridged_yi, 2)
-
-        if cur_shares > 0:
-            last_window_shares[code] = cur_shares
-
-    daily = []
-    cum = 0.0
-    for k in sorted(by_date.keys()):
-        d_item = by_date[k]
-        if d_item["valid_count"] == 0:
-            d_item["total_net_flow_yi"] = None
-        cum = round(cum + day_cum_delta.get(k, 0.0), 2)
-        d_item["cumulative_flow_yi"] = cum
-        daily.append(d_item)
-
-    latest_date = daily[-1]["trade_date"] if daily else None
-    latest_rows = [r for r in rows if r["trade_date"] == latest_date] if latest_date else []
-    present_latest = {r["code"] for r in latest_rows}
-    missing_latest_items = (
-        [
-            {
-                "code": w.code,
-                "name": w.name,
-                "exchange": w.exchange,
-                "index_group": w.index_group,
-            }
-            for w in service.get_watchlist_models()
-            if w.enabled and w.code not in present_latest
-        ]
-        if latest_date
-        else []
+    return build_shares_history_payload(
+        db,
+        service.get_watchlist_models(),
+        service.last_share_sync,
+        days=days,
     )
-
-    return {
-        "latest_date": latest_date,
-        "sse_latest_date": sse_latest_date,
-        "szse_latest_date": szse_latest_date,
-        "daily": daily,
-        "latest_breakdown": latest_rows,
-        "missing_latest_items": missing_latest_items,
-        "last_sync": service.last_share_sync,
-    }
 
 
 @app.post("/api/shares/sync")
@@ -370,24 +279,7 @@ async def trigger_share_sync(backfill_days: int = 5) -> dict[str, Any]:
 @app.get("/api/alerts")
 async def list_alerts(limit: int = 100, level: str | None = None, trade_date: str | None = None) -> dict[str, Any]:
     alerts = db.get_alerts(limit=limit, trade_date=trade_date, level=level)
-    enabled_codes = {w.code for w in service.get_watchlist_models() if w.enabled}
-    # 附加对应交易日的官方净申赎实锤数据（仅汇总有效非空行，并标注是否存在部分缺失）
-    share_cache: dict[str, tuple[float | None, bool]] = {}
-    for a in alerts:
-        td = a["trade_date"]
-        if td not in share_cache:
-            s_rows = db.get_shares_for_date(td)
-            ok_rows = [r for r in s_rows if r.get("est_net_flow_yi") is not None]
-            if not ok_rows:
-                share_cache[td] = (None, False)
-            else:
-                day_sum = round(sum(float(r["est_net_flow_yi"]) for r in ok_rows), 2)
-                ok_codes = {r["code"] for r in ok_rows}
-                is_partial = bool(enabled_codes - ok_codes)
-                share_cache[td] = (day_sum, is_partial)
-        flow_val, is_partial = share_cache[td]
-        a["official_day_flow_yi"] = flow_val
-        a["official_day_flow_partial"] = is_partial
+    attach_official_day_flows_to_alerts(db, alerts, service.get_watchlist_models())
     return {"alerts": alerts}
 
 

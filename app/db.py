@@ -9,6 +9,7 @@ from typing import Any, Iterator
 
 from app.calendar_cn import previous_trading_day
 from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
+from app.models import estimate_net_flow_yi
 
 
 class Database:
@@ -302,7 +303,7 @@ class Database:
                         is_contiguous = False
                     if is_contiguous:
                         delta_wan = round(cur_shares - prev_shares, 2)
-                        est_yi = round(delta_wan * price / 10000.0, 2) if price > 0 else None
+                        est_yi = estimate_net_flow_yi(delta_wan, price)
 
                 updates.append((delta_wan, est_yi, td, code))
                 if cur_shares > 0:
@@ -340,6 +341,10 @@ class Database:
             else:
                 d["delta_status"] = "gap"
         return rows
+
+    def recalculate_all_share_deltas(self) -> None:
+        with self.connect() as conn:
+            self._recalculate_share_deltas(conn)
 
     def get_missing_price_share_dates(self) -> dict[str, str]:
         """返回存在 close_price <= 0 的每只 ETF 及其最早缺价日期"""
@@ -441,13 +446,14 @@ class Database:
             return row["d"] if row and row["d"] else None
 
     def get_anchor_share_date(self) -> str | None:
-        """盘前实锤与份额看板锚定日期：当启用池包含沪市标的时固定以沪市最新披露日为准"""
+        """盘前实锤与份额看板锚定日期：当启用池包含沪市标的时固定以沪市最新披露日为准，仅深市时取深市最新日"""
         enabled_wl = [w for w in self.get_watchlist() if w.get("enabled", True)]
         has_sh_enabled = any(w.get("exchange") == "SH" for w in enabled_wl)
+        has_sz_enabled = any(w.get("exchange") == "SZ" for w in enabled_wl)
         if has_sh_enabled:
-            sh_latest = self.get_latest_share_date("SH")
-            if sh_latest:
-                return sh_latest
+            return self.get_latest_share_date("SH") or self.get_latest_share_date("SZ")
+        if has_sz_enabled:
+            return self.get_latest_share_date("SZ") or self.get_latest_share_date()
         return self.get_latest_share_date()
 
     def upsert_daily_benchmarks(self, rows: list[dict[str, Any]]) -> int:

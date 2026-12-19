@@ -6,6 +6,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+def code_to_em_secid(code: str, exchange: str | None = None) -> str:
+    is_sh = (exchange == "SH") if exchange else code.startswith(("5", "6"))
+    prefix = "1" if is_sh else "0"
+    return f"{prefix}.{code}"
+
+
+def estimate_net_flow_yi(delta_wan: float, close_price: float) -> float | None:
+    if close_price <= 0:
+        return None
+    return round(delta_wan * close_price / 10000.0, 2)
+
+
 class WatchlistItem(BaseModel):
     code: str
     name: str
@@ -16,8 +28,7 @@ class WatchlistItem(BaseModel):
 
     @property
     def em_secid(self) -> str:
-        prefix = "1" if self.exchange == "SH" else "0"
-        return f"{prefix}.{self.code}"
+        return code_to_em_secid(self.code, self.exchange)
 
     @property
     def market_code(self) -> str:

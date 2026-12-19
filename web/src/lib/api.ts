@@ -7,6 +7,7 @@ import type {
   KlineBatchResponse,
   KlineSeries,
   LiveResponse,
+  ShareSyncSummary,
   SharesHistoryResponse,
   ThresholdsConfig,
   WatchlistConfigItem,
@@ -36,15 +37,10 @@ export const sentinelApi = {
   getSharesHistory: (days = 35) =>
     request<SharesHistoryResponse>(`/api/shares/history?days=${days}`),
   syncShares: (backfillDays = 5) =>
-    request<{
-      ok: boolean;
-      rows_saved: number;
-      prices_healed?: number;
-      sse_date: string;
-      szse_date: string;
-      szse_raw_date?: string;
-      szse_dropped_reason?: string;
-    }>(`/api/shares/sync?backfill_days=${backfillDays}`, { method: "POST" }),
+    request<{ ok: boolean } & Required<Pick<ShareSyncSummary, "rows_saved" | "sse_date" | "szse_date">> & ShareSyncSummary>(
+      `/api/shares/sync?backfill_days=${backfillDays}`,
+      { method: "POST" }
+    ),
   getAlerts: (level = "", limit = 100) =>
     request<{ alerts: AlertItem[] }>(
       `/api/alerts?limit=${limit}${level ? `&level=${level}` : ""}`
