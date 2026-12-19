@@ -47,19 +47,22 @@ class RealtimeQuote(BaseModel):
     high: float = 0.0
     low: float = 0.0
     pct_chg: float = 0.0
-    volume: float = 0.0          # 手或份（统一换算为股/份）
-    amount: float = 0.0          # 当日累计成交额（元）
-    main_net_inflow: float = 0.0 # 东财主力净流入（元）
-    super_large_inflow: float = 0.0
-    large_inflow: float = 0.0
-    main_ratio_pct: float = 0.0
-    outer_vol: float = 0.0       # 腾讯外盘（主动买手数）
-    inner_vol: float = 0.0       # 腾讯内盘（主动卖手数）
-    bid5_amount_wan: float = 0.0 # 五档委买挂单总额（万元）
-    ask5_amount_wan: float = 0.0 # 五档委卖挂单总额（万元）
-    benchmark_pct: float = 0.0   # 跟踪基准指数涨跌幅（%）
-    rel_premium_pct: float = 0.0 # 相对基准溢价（etf_pct - benchmark_pct）
-    source: str = "eastmoney"
+    volume: float = 0.0                     # 股/份
+    amount: float = 0.0                     # 当日累计成交额（元）
+    main_net_inflow: float | None = None    # 东财主力净流入（元，未获取时为 None）
+    super_large_inflow: float | None = None
+    large_inflow: float | None = None
+    main_ratio_pct: float | None = None
+    outer_vol: float | None = None          # 腾讯外盘（主动买手数，新浪兜底时为 None）
+    inner_vol: float | None = None          # 腾讯内盘（主动卖手数，新浪兜底时为 None）
+    bid5_amount_wan: float = 0.0            # 五档委买挂单总额（万元）
+    ask5_amount_wan: float = 0.0            # 五档委卖挂单总额（万元）
+    benchmark_pct: float = 0.0              # 跟踪基准指数涨跌幅（%）
+    rel_premium_pct: float = 0.0            # 相对基准溢价（etf_pct - benchmark_pct）
+    quote_source: Literal["tencent", "sina"] = "tencent"
+    main_flow_status: Literal["live", "stale", "unavailable"] = "unavailable"
+    main_flow_updated_at: str = ""
+    source: str = "tencent"
     timestamp: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     # 运行时由 detector 填充的短时指标
@@ -67,10 +70,10 @@ class RealtimeQuote(BaseModel):
     amount_5m_wan: float = 0.0
     vol_ratio_1m: float = 0.0
     vol_ratio_5m: float = 0.0
-    flow_delta_5m_wan: float = 0.0
-    outer_inner_delta_5m: float = 0.0
-    signal_level: str = "NORMAL"   # NORMAL / WARN / STRONG
-    signal_direction: str = "NEUTRAL"  # BUY / SELL / NEUTRAL
+    flow_delta_5m_wan: float | None = None
+    outer_inner_delta_5m: float | None = None
+    signal_level: str = "NORMAL"            # NORMAL / WARN / STRONG
+    signal_direction: str = "NEUTRAL"       # BUY / SELL / NEUTRAL
 
 
 class AlertRecord(BaseModel):

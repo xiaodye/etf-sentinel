@@ -67,6 +67,15 @@ def _safe_float(v: Any, default: float = 0.0) -> float:
         return default
 
 
+def _safe_optional_float(v: Any) -> float | None:
+    if v is None or v == "-" or v == "":
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 async def fetch_eastmoney_batch(
     client: httpx.AsyncClient,
     watchlist: list[WatchlistItem],
@@ -108,10 +117,10 @@ async def fetch_eastmoney_batch(
             "low": _safe_float(row.get("f16")),
             "open_price": _safe_float(row.get("f17")),
             "pre_close": _safe_float(row.get("f18")),
-            "main_net_inflow": _safe_float(row.get("f62")),
-            "super_large_inflow": _safe_float(row.get("f66")),
-            "large_inflow": _safe_float(row.get("f72")),
-            "main_ratio_pct": _safe_float(row.get("f184")),
+            "main_net_inflow": _safe_optional_float(row.get("f62")),
+            "super_large_inflow": _safe_optional_float(row.get("f66")),
+            "large_inflow": _safe_optional_float(row.get("f72")),
+            "main_ratio_pct": _safe_optional_float(row.get("f184")),
         }
         if code in watch_codes:
             etf_map[code] = parsed
@@ -327,6 +336,9 @@ async def fetch_realtime_quotes(
         primary = tx or sn
         if not primary:
             continue
+        q_source = "tencent" if tx is not None else "sina"
+        em_main = (em or {}).get("main_net_inflow")
+        has_live_em = em is not None and em_main is not None
 
         bench = benchmarks.get(item.index_group, {})
         bench_pct = float(bench.get("pct_chg", 0.0))
@@ -347,16 +359,19 @@ async def fetch_realtime_quotes(
                 pct_chg=pct_chg,
                 volume=float(primary.get("volume", 0.0)),
                 amount=float(primary.get("amount", 0.0)),
-                main_net_inflow=float((em or {}).get("main_net_inflow", 0.0)),
-                super_large_inflow=float((em or {}).get("super_large_inflow", 0.0)),
-                large_inflow=float((em or {}).get("large_inflow", 0.0)),
-                main_ratio_pct=float((em or {}).get("main_ratio_pct", 0.0)),
-                outer_vol=float((tx or {}).get("outer_vol", 0.0)),
-                inner_vol=float((tx or {}).get("inner_vol", 0.0)),
+                main_net_inflow=float(em_main) if has_live_em else None,
+                super_large_inflow=(em or {}).get("super_large_inflow") if has_live_em else None,
+                large_inflow=(em or {}).get("large_inflow") if has_live_em else None,
+                main_ratio_pct=(em or {}).get("main_ratio_pct") if has_live_em else None,
+                outer_vol=float(tx["outer_vol"]) if tx is not None else None,
+                inner_vol=float(tx["inner_vol"]) if tx is not None else None,
                 bid5_amount_wan=float(primary.get("bid5_amount_wan", 0.0)),
                 ask5_amount_wan=float(primary.get("ask5_amount_wan", 0.0)),
                 benchmark_pct=bench_pct,
                 rel_premium_pct=rel_prem,
+                quote_source=q_source,  # type: ignore[arg-type]
+                main_flow_status="live" if has_live_em else "unavailable",
+                main_flow_updated_at=ts_str[11:19] if has_live_em else "",
                 source=active_source,
                 timestamp=ts_str,
             )

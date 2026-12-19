@@ -238,7 +238,10 @@ async def test_concurrent_eastmoney_and_tencent_merge() -> None:
     assert q300.price == 4.125
     assert q300.amount == 618_750_000.0
     assert q300.pct_chg == 1.25
+    assert q300.quote_source == "tencent"
     assert q300.main_net_inflow == 95_000_000.0
+    assert q300.main_flow_status == "live"
+    assert q300.main_flow_updated_at != ""
     assert q300.outer_vol == 92000.0
     assert q300.inner_vol == 58000.0
     # 5 levels * (4.124 * 5000 / 100) = 5 * 206.2 = 1031.0
@@ -265,7 +268,9 @@ async def test_eastmoney_failure_falls_back_to_tencent_with_gbk() -> None:
     assert q300.name == "沪深300ETF华泰柏瑞"
     assert q300.price == 4.125
     assert q300.outer_vol == 92000.0
-    assert q300.main_net_inflow == 0.0
+    assert q300.quote_source == "tencent"
+    assert q300.main_net_inflow is None
+    assert q300.main_flow_status == "unavailable"
 
 
 @pytest.mark.asyncio
@@ -287,6 +292,10 @@ async def test_both_primary_sources_fail_falls_back_to_sina_gbk() -> None:
     assert benchmarks["CHINEXT"]["pct_chg"] == -1.0
     assert len(quotes) == 2
     q300 = next(q for q in quotes if q.code == "510300")
+    assert q300.quote_source == "sina"
+    assert q300.outer_vol is None
+    assert q300.inner_vol is None
+    assert q300.main_net_inflow is None
     assert q300.price == 4.1
     assert q300.pct_chg == 2.5
     assert q300.rel_premium_pct == pytest.approx(0.5, abs=1e-3)

@@ -1,3 +1,5 @@
+import type { MainFlowStatus } from "../types/api";
+
 export function fmtSigned(v: number | null | undefined, digits = 2, suffix = ""): string {
   const n = Number(v || 0);
   const s = n > 0 ? `+${n.toFixed(digits)}` : n.toFixed(digits);
@@ -19,10 +21,48 @@ export function ashareBgClass(v: number | null | undefined): string {
   return "bg-surface-secondary text-muted border-border";
 }
 
-export function formatDirectionCn(dir: string): string {
-  if (dir === "BUY") return "护盘";
-  if (dir === "SELL") return "派发";
-  return "分歧";
+export interface MainFlowDisplay {
+  text: string;
+  colorCls: string;
+  staleLabel: string;
+  title: string;
+}
+
+/** 统一主力资金流三态展示：live 实时红绿 / stale 当日保留值标注已过期 / unavailable 显示 -- */
+export function describeMainFlowYi(
+  yi: number | null | undefined,
+  status?: MainFlowStatus,
+  digits = 2,
+  suffix = "",
+  updatedAt = ""
+): MainFlowDisplay {
+  if (yi === null || yi === undefined || status === "unavailable") {
+    return {
+      text: "--",
+      colorCls: "text-muted",
+      staleLabel: "",
+      title: "主力资金流不可用（东财未连通）",
+    };
+  }
+  if (status === "stale") {
+    const cutoff = updatedAt ? updatedAt.slice(0, 5) : "";
+    return {
+      text: fmtSigned(yi, digits, suffix),
+      colorCls: `${ashareTextClass(yi)} opacity-80`,
+      staleLabel: cutoff ? `已过期 ${cutoff}` : "已过期",
+      title: updatedAt ? `东财熔断中，展示当日最后有效值（截至 ${updatedAt}）` : "东财熔断中，展示当日最后有效值",
+    };
+  }
+  return {
+    text: fmtSigned(yi, digits, suffix),
+    colorCls: ashareTextClass(yi),
+    staleLabel: "",
+    title: updatedAt ? `东财主力流更新于 ${updatedAt}` : "",
+  };
+}
+
+export function yuanToNullableYi(yuan: number | null | undefined): number | null {
+  return yuan === null || yuan === undefined ? null : yuan / 1e8;
 }
 
 export function formatAlertBadge(level: string, dir: string): string {

@@ -17,12 +17,13 @@ logger = logging.getLogger(__name__)
 class TickSample:
     ts: datetime
     hhmm: str
+    quote_source: str
     price: float
-    amount: float          # 当日累计成交额（元）
-    volume: float          # 当日累计成交量（股）
-    main_inflow: float     # 东财主力净流入（元）
-    outer_vol: float
-    inner_vol: float
+    amount: float               # 当日累计成交额（元）
+    volume: float               # 当日累计成交量（股）
+    main_inflow: float | None   # 东财实时原始主力净流入（元，缺失时为 None，绝不写入过期缓存值）
+    outer_vol: float | None
+    inner_vol: float | None
 
 
 @dataclass
@@ -31,12 +32,12 @@ class ActiveTrigger:
     code: str
     name: str
     index_group: str
-    direction: str         # BUY / SELL / NEUTRAL
+    direction: str              # BUY / SELL / NEUTRAL
     vol_ratio_5m: float
     amount_5m_wan: float
     rel_premium_pct: float
     pct_chg: float
-    flow_delta_5m_wan: float
+    flow_delta_5m_wan: float | None
 
 
 class AnomalyDetector:
@@ -61,6 +62,8 @@ class AnomalyDetector:
         self._recent_triggers: dict[str, ActiveTrigger] = {}
         # 冷却时间戳 key -> datetime
         self._cooldowns: dict[str, datetime] = {}
+        # 当日最后一次有效东财主力流缓存（跨日清空，供熔断期看板展示并标记 stale）
+        self._last_valid_main_flow: dict[str, dict[str, Any]] = {}
         # 最新状态缓存（供 Web 看板秒查）
         self.latest_quotes: list[RealtimeQuote] = []
         self.latest_benchmarks: dict[str, dict[str, Any]] = {}
@@ -77,6 +80,7 @@ class AnomalyDetector:
             self._minute_acc.clear()
             self._recent_triggers.clear()
             self._cooldowns.clear()
+            self._last_valid_main_flow.clear()
 
     def _get_baseline_map(self, code: str, trade_date: str, lookback_days: int) -> dict[str, float]:
         if code not in self._baselines:
@@ -159,26 +163,52 @@ class AnomalyDetector:
 
     def _window_delta(
         self, samples: deque[TickSample], now: datetime, seconds: int
-    ) -> tuple[float, float, float, float, float]:
+    ) -> tuple[float, float, float | None, float | None, float]:
         """
-        返回 (amount_delta_yuan, price_change_pct, main_inflow_delta_yuan, outer_inner_delta_lots, elapsed_sec)
+        在同一主行情源（quote_source）的连续有效区间内计算：
+        (amount_delta_yuan, price_change_pct, main_inflow_delta_yuan_or_none, outer_inner_delta_lots_or_none, elapsed_sec)
         """
         if len(samples) < 2:
-            return 0.0, 0.0, 0.0, 0.0, 0.0
+            return 0.0, 0.0, None, None, 0.0
         latest = samples[-1]
+        # 仅回溯与最新采样同源的连续后缀，防止腾讯与新浪主备切换时跨源累计成交额相减制造假尖峰
+        same_src: list[TickSample] = []
+        for s in reversed(samples):
+            if s.quote_source != latest.quote_source:
+                break
+            same_src.append(s)
+        if len(same_src) < 2:
+            return 0.0, 0.0, None, None, 0.0
+        same_src.reverse()
+
         cutoff = now - timedelta(seconds=seconds)
-        ref = samples[0]
-        for s in samples:
+        ref = same_src[0]
+        for s in same_src:
             if s.ts >= cutoff:
                 ref = s
                 break
         elapsed = (latest.ts - ref.ts).total_seconds()
         if elapsed < 5:
-            return 0.0, 0.0, 0.0, 0.0, elapsed
+            return 0.0, 0.0, None, None, elapsed
         amt_delta = max(0.0, latest.amount - ref.amount)
-        pct_delta = ((latest.price - ref.price) / ref.price * 100.0) if ref.price > 0 else 0.0
-        flow_delta = latest.main_inflow - ref.main_inflow
-        oi_delta = (latest.outer_vol - ref.outer_vol) - (latest.inner_vol - ref.inner_vol)
+        pct_delta = (
+            ((latest.price - ref.price) / ref.price * 100.0)
+            if (ref.price > 0 and latest.price > 0)
+            else 0.0
+        )
+        flow_delta: float | None = None
+        if latest.main_inflow is not None and ref.main_inflow is not None:
+            flow_delta = latest.main_inflow - ref.main_inflow
+
+        oi_delta: float | None = None
+        if (
+            latest.outer_vol is not None
+            and ref.outer_vol is not None
+            and latest.inner_vol is not None
+            and ref.inner_vol is not None
+        ):
+            oi_delta = (latest.outer_vol - ref.outer_vol) - (latest.inner_vol - ref.inner_vol)
+
         return amt_delta, pct_delta, flow_delta, oi_delta, elapsed
 
     @staticmethod
@@ -199,14 +229,15 @@ class AnomalyDetector:
     def _classify_direction(
         price_delta_5m: float,
         rel_premium_pct: float,
-        flow_delta_5m_wan: float,
-        outer_inner_delta: float,
+        flow_delta_5m_wan: float | None,
+        outer_inner_delta: float | None,
         bid5_wan: float,
         ask5_wan: float,
         thresholds: dict[str, Any],
     ) -> str:
         """
         多因子投票判定方向：护盘扫货 (BUY) vs 派发降温 (SELL) vs 巨量分歧 (NEUTRAL)
+        缺失因子（None）自动弃权，得分为 0
         """
         score = 0.0
         prem_th = float(thresholds.get("premium_threshold_pct", 0.18))
@@ -228,17 +259,19 @@ class AnomalyDetector:
         elif rel_premium_pct <= -prem_th:
             score -= 1.5
 
-        # 3. 东财主力资金流短时变化
-        if flow_delta_5m_wan >= flow_th * 0.5:
-            score += 1.5
-        elif flow_delta_5m_wan <= -flow_th * 0.5:
-            score -= 1.5
+        # 3. 东财主力资金流短时变化（东财断连/熔断时 flow_delta_5m_wan 为 None -> 弃权）
+        if flow_delta_5m_wan is not None:
+            if flow_delta_5m_wan >= flow_th * 0.5:
+                score += 1.5
+            elif flow_delta_5m_wan <= -flow_th * 0.5:
+                score -= 1.5
 
-        # 4. 腾讯内外盘主动买卖差
-        if outer_inner_delta > 5000:
-            score += 1.0
-        elif outer_inner_delta < -5000:
-            score -= 1.0
+        # 4. 腾讯内外盘主动买卖差（新浪兜底时 outer_inner_delta 为 None -> 弃权）
+        if outer_inner_delta is not None:
+            if outer_inner_delta > 5000:
+                score += 1.0
+            elif outer_inner_delta < -5000:
+                score -= 1.0
 
         # 5. 五档委买/委卖挂单失衡（巨额托单/压单）
         if bid5_wan > 0 and ask5_wan > 0:
@@ -314,25 +347,32 @@ class AnomalyDetector:
         single_candidates: list[tuple[RealtimeQuote, str, str, float]] = []
 
         for q in quotes:
-            if record_minute_bars and q.price > 0 and q.amount > 0:
+            has_valid_quote = q.price > 0 and q.amount > 0
+            raw_live_main = q.main_net_inflow if q.main_flow_status != "stale" else None
+
+            if record_minute_bars and has_valid_quote:
                 self._update_minute_bar(q, trade_date, hhmm)
 
             dq = self._ticks.setdefault(q.code, deque(maxlen=300))
-            dq.append(
-                TickSample(
-                    ts=now,
-                    hhmm=hhmm,
-                    price=q.price,
-                    amount=q.amount,
-                    volume=q.volume,
-                    main_inflow=q.main_net_inflow,
-                    outer_vol=q.outer_vol,
-                    inner_vol=q.inner_vol,
+            if has_valid_quote:
+                dq.append(
+                    TickSample(
+                        ts=now,
+                        hhmm=hhmm,
+                        quote_source=q.quote_source,
+                        price=q.price,
+                        amount=q.amount,
+                        volume=q.volume,
+                        main_inflow=raw_live_main,
+                        outer_vol=q.outer_vol,
+                        inner_vol=q.inner_vol,
+                    )
                 )
-            )
-
-            amt_1m, _, _, _, el_1m = self._window_delta(dq, now, 60)
-            amt_5m, pct_5m, flow_5m, oi_5m, el_5m = self._window_delta(dq, now, 300)
+                amt_1m, _, _, _, el_1m = self._window_delta(dq, now, 60)
+                amt_5m, pct_5m, flow_5m, oi_5m, el_5m = self._window_delta(dq, now, 300)
+            else:
+                amt_1m, amt_5m, pct_5m, el_1m, el_5m = 0.0, 0.0, 0.0, 0.0, 0.0
+                flow_5m, oi_5m = None, None
 
             bmap = self._get_baseline_map(q.code, trade_date, lookback_days)
             base_1m = self._estimate_baseline_window(bmap, now, 1)
@@ -346,21 +386,54 @@ class AnomalyDetector:
             q.amount_5m_wan = round(amt_5m / 10000.0, 1)
             q.vol_ratio_1m = round(amt_1m / eff_base_1m, 2) if eff_base_1m > 10000 else 0.0
             q.vol_ratio_5m = round(amt_5m / eff_base_5m, 2) if eff_base_5m > 10000 else 0.0
-            q.flow_delta_5m_wan = round(flow_5m / 10000.0, 1)
-            q.outer_inner_delta_5m = round(oi_5m, 0)
+            q.flow_delta_5m_wan = round(flow_5m / 10000.0, 1) if flow_5m is not None else None
+            q.outer_inner_delta_5m = round(oi_5m, 0) if oi_5m is not None else None
 
-            direction = self._classify_direction(
-                price_delta_5m=pct_5m,
-                rel_premium_pct=q.rel_premium_pct,
-                flow_delta_5m_wan=q.flow_delta_5m_wan,
-                outer_inner_delta=oi_5m,
-                bid5_wan=q.bid5_amount_wan,
-                ask5_wan=q.ask5_amount_wan,
-                thresholds=thresholds,
+            # 更新或回填当日主力资金流展示状态（检测差分已完成，回填绝不污染窗口计算）
+            if raw_live_main is not None:
+                upd_time = q.main_flow_updated_at or now.strftime("%H:%M:%S")
+                q.main_flow_status = "live"
+                q.main_flow_updated_at = upd_time
+                self._last_valid_main_flow[q.code] = {
+                    "main_net_inflow": raw_live_main,
+                    "super_large_inflow": q.super_large_inflow,
+                    "large_inflow": q.large_inflow,
+                    "main_ratio_pct": q.main_ratio_pct,
+                    "updated_at": upd_time,
+                }
+            elif q.code in self._last_valid_main_flow:
+                cached_flow = self._last_valid_main_flow[q.code]
+                q.main_net_inflow = cached_flow["main_net_inflow"]
+                q.super_large_inflow = cached_flow["super_large_inflow"]
+                q.large_inflow = cached_flow["large_inflow"]
+                q.main_ratio_pct = cached_flow["main_ratio_pct"]
+                q.main_flow_status = "stale"
+                q.main_flow_updated_at = cached_flow["updated_at"]
+            else:
+                q.main_net_inflow = None
+                q.super_large_inflow = None
+                q.large_inflow = None
+                q.main_ratio_pct = None
+                q.main_flow_status = "unavailable"
+                q.main_flow_updated_at = ""
+
+            direction = (
+                self._classify_direction(
+                    price_delta_5m=pct_5m,
+                    rel_premium_pct=q.rel_premium_pct,
+                    flow_delta_5m_wan=q.flow_delta_5m_wan,
+                    outer_inner_delta=oi_5m,
+                    bid5_wan=q.bid5_amount_wan,
+                    ask5_wan=q.ask5_amount_wan,
+                    thresholds=thresholds,
+                )
+                if has_valid_quote
+                else "NEUTRAL"
             )
             q.signal_direction = direction
 
-            if not evaluate_alerts:
+            if not evaluate_alerts or not has_valid_quote:
+                q.signal_level = "NORMAL"
                 continue
 
             # 判定是否触发单只异动或单只极端爆量
@@ -530,6 +603,9 @@ class AnomalyDetector:
 
             dir_cn = {"BUY": "偏买/护盘", "SELL": "偏卖/派发"}.get(direction, "放量分歧")
             tag = "极端爆量强告警" if lvl == "STRONG" else "单只放量异动"
+            flow_5m_text = (
+                f"{q.flow_delta_5m_wan:+.0f} 万" if q.flow_delta_5m_wan is not None else "不可用"
+            )
             new_alerts.append(
                 AlertRecord(
                     ts=now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -543,7 +619,7 @@ class AnomalyDetector:
                     summary=(
                         f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
                         f"1分钟量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
-                        f"相对指数 {q.rel_premium_pct:+.2f}%），5m主力流向 {q.flow_delta_5m_wan:+.0f} 万。"
+                        f"相对指数 {q.rel_premium_pct:+.2f}%），5m主力流向 {flow_5m_text}。"
                     ),
                     metrics={
                         "code": q.code,

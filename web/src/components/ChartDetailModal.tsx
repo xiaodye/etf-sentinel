@@ -9,7 +9,7 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
-import { ashareTextClass, fmtSigned } from "../lib/format";
+import { ashareTextClass, describeMainFlowYi, fmtSigned, yuanToNullableYi } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
 
@@ -64,7 +64,13 @@ export function ChartDetailModal({
   if (!quote) return null;
 
   const amtYi = (quote.amount || 0) / 1e8;
-  const mainYi = (quote.main_net_inflow || 0) / 1e8;
+  const mf = describeMainFlowYi(
+    yuanToNullableYi(quote.main_net_inflow),
+    quote.main_flow_status,
+    2,
+    " 亿元",
+    quote.main_flow_updated_at
+  );
 
   const stats = [
     {
@@ -88,9 +94,9 @@ export function ChartDetailModal({
       cls: "",
     },
     {
-      label: "主力净流入",
-      val: `${fmtSigned(mainYi, 2)} 亿元`,
-      cls: ashareTextClass(mainYi),
+      label: mf.staleLabel ? `主力净流入 (${mf.staleLabel})` : "主力净流入",
+      val: mf.text,
+      cls: mf.colorCls,
     },
     {
       label: "五档委买 / 委卖",

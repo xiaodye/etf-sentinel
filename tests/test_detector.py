@@ -219,3 +219,201 @@ def test_parse_tencent_m5_and_sina_kline_rows():
     assert sina_bars[0]["volume_lots"] == 138977.0
     assert sina_bars[0]["amount_wan"] == 5772.0
     assert sina_bars[1]["pct_chg"] == 0.24
+
+
+def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_value(tmp_path):
+    import json
+
+    from app.engine.reports import build_close_report_card
+    from app.notifier.feishu import FeishuNotifier
+    from app.scheduler import SentinelService
+
+    db = Database(tmp_path / "flap.db")
+    bars = [
+        ("510300", "2026-12-10", mm, 4.0, 4.0, 4.0, 4.0, 2_500_000, 10_000_000.0)
+        for mm in ("10:00", "10:01", "10:02", "10:03", "10:04", "10:05")
+    ]
+    db.upsert_minute_bars(bars)
+
+    svc = SentinelService(db)
+    det = svc.detector
+    t0 = datetime(2026, 12, 11, 10, 0, 0, tzinfo=SH_TZ)
+
+    # 20 polls with Eastmoney live at +3.0 yi, price flat -> NEUTRAL
+    for i in range(20):
+        q = RealtimeQuote(
+            code="510300",
+            name="沪深300ETF华泰柏瑞",
+            exchange="SH",
+            index_group="HS300",
+            price=4.000,
+            pct_chg=0.0,
+            amount=1_000_000_000.0 + i * 1_000_000.0,
+            volume=250_000_000.0 + i * 250_000.0,
+            main_net_inflow=300_000_000.0,
+            main_flow_status="live",
+            main_flow_updated_at=(t0 + timedelta(seconds=6 * i)).strftime("%H:%M:%S"),
+            outer_vol=50000.0,
+            inner_vol=50000.0,
+            quote_source="tencent",
+        )
+        det.process_quotes([q], {}, "tencent+eastmoney", now=t0 + timedelta(seconds=6 * i))
+
+    # Poll 20 (t0 + 120s): Eastmoney drops out (main_net_inflow=None), huge volume spike to trigger single alert
+    q_drop = RealtimeQuote(
+        code="510300",
+        name="沪深300ETF华泰柏瑞",
+        exchange="SH",
+        index_group="HS300",
+        price=4.000,
+        pct_chg=0.0,
+        amount=1_250_000_000.0,
+        volume=312_500_000.0,
+        main_net_inflow=None,
+        main_flow_status="unavailable",
+        outer_vol=50000.0,
+        inner_vol=50000.0,
+        quote_source="tencent",
+    )
+    alerts = det.process_quotes([q_drop], {}, "tencent", now=t0 + timedelta(seconds=120))
+
+    # Must NOT produce fake -30000.0 wan flow delta or fake SELL!
+    assert q_drop.flow_delta_5m_wan is None
+    assert q_drop.signal_direction == "NEUTRAL"
+    # Same-day cached value retained for display and marked stale
+    assert q_drop.main_net_inflow == 300_000_000.0
+    assert q_drop.main_flow_status == "stale"
+    assert q_drop.main_flow_updated_at == "10:01:54"
+
+    # Alert formatting & Feishu card formatting must handle flow_delta_5m_wan=None cleanly
+    assert len(alerts) == 1
+    assert "不可用" in alerts[0].summary
+    alert_card_str = json.dumps(FeishuNotifier.build_alert_card(alerts[0]), ensure_ascii=False)
+    assert "不可用" in alert_card_str
+
+    snap_stale = svc.build_live_snapshot()
+    assert snap_stale["groups"][0]["total_main_yi"] == 3.0
+    assert snap_stale["groups"][0]["main_flow_status"] == "stale"
+
+    close_stale_str = json.dumps(
+        build_close_report_card(db, det.latest_quotes, {}, trade_date="2026-12-11"),
+        ensure_ascii=False,
+    )
+    assert "已过期" in close_stale_str
+
+    # Next trading day with Eastmoney down from market open -> cache cleared, unavailable (None)
+    next_day = datetime(2026, 12, 14, 9, 31, 0, tzinfo=SH_TZ)
+    q_next = RealtimeQuote(
+        code="510300",
+        name="沪深300ETF华泰柏瑞",
+        exchange="SH",
+        index_group="HS300",
+        price=4.010,
+        pct_chg=0.25,
+        amount=50_000_000.0,
+        volume=12_500_000.0,
+        main_net_inflow=None,
+        main_flow_status="unavailable",
+        outer_vol=10000.0,
+        inner_vol=9000.0,
+        quote_source="tencent",
+    )
+    det.process_quotes([q_next], {}, "tencent", now=next_day)
+    assert q_next.main_net_inflow is None
+    assert q_next.main_flow_status == "unavailable"
+
+    snap_unavail = svc.build_live_snapshot()
+    assert snap_unavail["groups"][0]["total_main_yi"] is None
+    assert snap_unavail["groups"][0]["main_flow_status"] == "unavailable"
+    assert snap_unavail["groups"][0]["direction_bias"] == "NEUTRAL"
+
+    close_unavail_str = json.dumps(
+        build_close_report_card(db, det.latest_quotes, {}, trade_date="2026-12-14"),
+        ensure_ascii=False,
+    )
+    assert "不可用" in close_unavail_str
+    assert "+0.00 亿元" not in close_unavail_str
+
+
+def test_source_switch_and_zero_price_do_not_create_fake_spikes_or_crash_sell(tmp_path):
+    db = Database(tmp_path / "switch.db")
+    bars = [
+        ("510300", "2026-12-10", mm, 4.0, 4.0, 4.0, 4.0, 2_500_000, 10_000_000.0)
+        for mm in ("10:30", "10:31", "10:32", "10:33", "10:34", "10:35")
+    ]
+    db.upsert_minute_bars(bars)
+    det = AnomalyDetector(db)
+    t0 = datetime(2026, 12, 11, 10, 30, 0, tzinfo=SH_TZ)
+
+    # Tick 1 on Tencent
+    det.process_quotes(
+        [
+            RealtimeQuote(
+                code="510300",
+                name="300ETF",
+                exchange="SH",
+                index_group="HS300",
+                price=4.000,
+                amount=1_000_000_000.0,
+                volume=250_000_000.0,
+                outer_vol=20000.0,
+                inner_vol=10000.0,
+                quote_source="tencent",
+            )
+        ],
+        {},
+        "tencent",
+        now=t0,
+    )
+
+    # Tick 2 (30s later) switches to Sina with +500M higher cumulative amount & outer_vol=None
+    q_sina1 = RealtimeQuote(
+        code="510300",
+        name="300ETF",
+        exchange="SH",
+        index_group="HS300",
+        price=4.002,
+        amount=1_500_000_000.0,
+        volume=375_000_000.0,
+        outer_vol=None,
+        inner_vol=None,
+        quote_source="sina",
+    )
+    alerts_switch = det.process_quotes([q_sina1], {}, "sina", now=t0 + timedelta(seconds=30))
+    assert alerts_switch == []
+    assert q_sina1.amount_5m_wan == 0.0
+    assert q_sina1.vol_ratio_5m == 0.0
+    assert q_sina1.outer_inner_delta_5m is None
+
+    # Tick 3 (90s later) still on Sina (+20M turnover) -> diffs strictly against Sina's first tick!
+    q_sina2 = RealtimeQuote(
+        code="510300",
+        name="300ETF",
+        exchange="SH",
+        index_group="HS300",
+        price=4.003,
+        amount=1_520_000_000.0,
+        volume=380_000_000.0,
+        outer_vol=None,
+        inner_vol=None,
+        quote_source="sina",
+    )
+    det.process_quotes([q_sina2], {}, "sina", now=t0 + timedelta(seconds=90))
+    assert q_sina2.amount_1m_wan == 2000.0
+    assert q_sina2.outer_inner_delta_5m is None
+
+    # Tick 4 (120s later) corrupt zero-price quote -> must NOT produce -100% crash SELL!
+    q_zero = RealtimeQuote(
+        code="510300",
+        name="300ETF",
+        exchange="SH",
+        index_group="HS300",
+        price=0.0,
+        amount=1_525_000_000.0,
+        volume=381_000_000.0,
+        outer_vol=None,
+        inner_vol=None,
+        quote_source="sina",
+    )
+    det.process_quotes([q_zero], {}, "sina", now=t0 + timedelta(seconds=120))
+    assert q_zero.signal_direction != "SELL"
