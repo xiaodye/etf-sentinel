@@ -39,3 +39,21 @@ export function getChartPalette(isDark: boolean): ChartPalette {
     tooltipText: isDark ? "#ededed" : "#171717",
   };
 }
+
+export function toSignedBarPoint(
+  val: number | null | undefined,
+  upColor: string,
+  downColor: string,
+  rounded = false
+) {
+  if (val === null || val === undefined) {
+    return { value: null };
+  }
+  return {
+    value: val,
+    itemStyle: {
+      color: val >= 0 ? upColor : downColor,
+      ...(rounded ? { borderRadius: val >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } : {}),
+    },
+  };
+}

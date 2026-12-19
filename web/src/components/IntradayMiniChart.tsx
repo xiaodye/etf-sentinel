@@ -7,7 +7,7 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
-import { CHART_MONO_FONT, getChartPalette } from "../lib/chartTheme";
+import { CHART_MONO_FONT, getChartPalette, toSignedBarPoint } from "../lib/chartTheme";
 import { fmtSigned } from "../lib/format";
 
 interface IntradayMiniChartProps {
@@ -366,15 +366,7 @@ export function IntradayMiniChart({
           xAxisIndex: 1,
           yAxisIndex: 1,
           barMaxWidth: isLarge ? 10 : 5,
-          data: viewBars.map((b) => {
-            const val = b.net_flow_yi ?? 0;
-            return {
-              value: val,
-              itemStyle: {
-                color: val >= 0 ? upColor : downColor,
-              },
-            };
-          }),
+          data: viewBars.map((b) => toSignedBarPoint(b.net_flow_yi, upColor, downColor, false)),
         }
       : {
           name: "成交额(亿)",

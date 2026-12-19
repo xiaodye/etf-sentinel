@@ -6,6 +6,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+def code_to_em_secid(code: str, exchange: str | None = None) -> str:
+    is_sh = (exchange == "SH") if exchange else code.startswith(("5", "6"))
+    prefix = "1" if is_sh else "0"
+    return f"{prefix}.{code}"
+
+
+def estimate_net_flow_yi(delta_wan: float, close_price: float) -> float | None:
+    if close_price <= 0:
+        return None
+    return round(delta_wan * close_price / 10000.0, 2)
+
+
 class WatchlistItem(BaseModel):
     code: str
     name: str
@@ -16,8 +28,7 @@ class WatchlistItem(BaseModel):
 
     @property
     def em_secid(self) -> str:
-        prefix = "1" if self.exchange == "SH" else "0"
-        return f"{prefix}.{self.code}"
+        return code_to_em_secid(self.code, self.exchange)
 
     @property
     def market_code(self) -> str:
@@ -84,10 +95,11 @@ class DailyShareRecord(BaseModel):
     name: str
     exchange: str
     index_group: str
-    total_shares_wan: float        # 总份额（万份）
-    share_change_wan: float = 0.0  # 较前一日份额变化（万份）
+    total_shares_wan: float              # 总份额（万份）
+    share_change_wan: float | None = None  # 较前一日份额变化（万份，首日或跨日缺口为 None）
     close_price: float = 0.0
     pct_chg: float = 0.0
-    turnover_yi: float = 0.0       # 当日成交额（亿元）
-    est_net_flow_yi: float = 0.0   # 估算净申赎金额（亿元）
+    turnover_yi: float = 0.0             # 当日成交额（亿元）
+    est_net_flow_yi: float | None = None # 估算净申赎金额（亿元，首日/缺口/缺价为 None）
+    delta_status: Literal["ok", "first", "gap", "no_price"] = "ok"
     source: str = ""

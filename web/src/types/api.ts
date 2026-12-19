@@ -132,11 +132,15 @@ export interface KlineBatchResponse {
   items: Record<string, KlineSeries>;
 }
 
+export type ShareDeltaStatus = "ok" | "first" | "gap" | "no_price";
+
 export interface DailyShareAgg {
   trade_date: string;
-  total_net_flow_yi: number;
+  total_net_flow_yi: number | null;
   total_turnover_yi: number;
   cumulative_flow_yi: number;
+  valid_count?: number;
+  gap_count?: number;
   groups: Record<string, number>;
   hs300_close?: number;
   hs300_pct?: number;
@@ -149,18 +153,39 @@ export interface ShareBreakdownRow {
   exchange: string;
   index_group: string;
   total_shares_wan: number;
-  share_change_wan: number;
+  share_change_wan: number | null;
   close_price: number;
   pct_chg: number;
   turnover_yi: number;
-  est_net_flow_yi: number;
+  est_net_flow_yi: number | null;
+  delta_status?: ShareDeltaStatus;
   source: string;
+}
+
+export interface MissingShareWatchlistItem {
+  code: string;
+  name: string;
+  exchange: string;
+  index_group: string;
+}
+
+export interface ShareSyncSummary {
+  rows_saved?: number;
+  prices_healed?: number;
+  sse_date?: string;
+  szse_date?: string;
+  szse_raw_date?: string;
+  szse_dropped_reason?: string;
 }
 
 export interface SharesHistoryResponse {
   latest_date: string | null;
+  sse_latest_date?: string | null;
+  szse_latest_date?: string | null;
   daily: DailyShareAgg[];
   latest_breakdown: ShareBreakdownRow[];
+  missing_latest_items?: MissingShareWatchlistItem[];
+  last_sync?: ShareSyncSummary;
 }
 
 export interface AlertItem {
@@ -178,6 +203,7 @@ export interface AlertItem {
   pushed: boolean;
   push_error: string;
   official_day_flow_yi?: number | null;
+  official_day_flow_partial?: boolean;
 }
 
 export interface WatchlistConfigItem {

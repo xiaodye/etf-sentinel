@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.calendar_cn import latest_completed_trading_day, market_status_label, now_cn
 from app.config import BENCHMARK_INDICES, settings
 from app.db import db
+from app.engine.reports import attach_official_day_flows_to_alerts, build_shares_history_payload
 from app.fetchers.klines import PERIOD_TO_KLT, fetch_klines_batch, fetch_single_kline_series
 from app.fetchers.shares import sync_official_shares
 from app.models import WatchlistItem
@@ -235,8 +236,8 @@ async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) 
     flow_map: dict[str, float] = {}
     if period == "1d":
         for row in db.get_daily_shares_history(days=max(limit, 90)):
-            if row["code"] == code:
-                flow_map[row["trade_date"]] = float(row.get("est_net_flow_yi") or 0.0)
+            if row["code"] == code and row.get("est_net_flow_yi") is not None:
+                flow_map[row["trade_date"]] = float(row["est_net_flow_yi"])
 
     try:
         bars = await fetch_single_kline_series(
@@ -254,47 +255,12 @@ async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) 
 
 @app.get("/api/shares/history")
 async def get_shares_history(days: int = 35) -> dict[str, Any]:
-    rows = db.get_daily_shares_history(days=days)
-    hs300 = db.get_benchmark_history("000300", days=days + 10)
-    hs300_map = {b["trade_date"]: b for b in hs300}
-
-    # 按日期聚合每日总净申赎与分组净申赎
-    by_date: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        d = r["trade_date"]
-        item = by_date.setdefault(
-            d,
-            {
-                "trade_date": d,
-                "total_net_flow_yi": 0.0,
-                "total_turnover_yi": 0.0,
-                "groups": {},
-                "hs300_close": (hs300_map.get(d) or {}).get("close_price"),
-                "hs300_pct": (hs300_map.get(d) or {}).get("pct_chg"),
-            },
-        )
-        net = float(r.get("est_net_flow_yi") or 0.0)
-        to = float(r.get("turnover_yi") or 0.0)
-        grp = r["index_group"]
-        item["total_net_flow_yi"] = round(item["total_net_flow_yi"] + net, 2)
-        item["total_turnover_yi"] = round(item["total_turnover_yi"] + to, 2)
-        item["groups"][grp] = round(item["groups"].get(grp, 0.0) + net, 2)
-
-    daily = [by_date[k] for k in sorted(by_date.keys())]
-    cum = 0.0
-    for d in daily:
-        cum = round(cum + d["total_net_flow_yi"], 2)
-        d["cumulative_flow_yi"] = cum
-
-    latest_date = daily[-1]["trade_date"] if daily else None
-    latest_rows = [r for r in rows if r["trade_date"] == latest_date] if latest_date else []
-
-    return {
-        "latest_date": latest_date,
-        "daily": daily,
-        "latest_breakdown": latest_rows,
-        "last_sync": service.last_share_sync,
-    }
+    return build_shares_history_payload(
+        db,
+        service.get_watchlist_models(),
+        service.last_share_sync,
+        days=days,
+    )
 
 
 @app.post("/api/shares/sync")
@@ -313,14 +279,7 @@ async def trigger_share_sync(backfill_days: int = 5) -> dict[str, Any]:
 @app.get("/api/alerts")
 async def list_alerts(limit: int = 100, level: str | None = None, trade_date: str | None = None) -> dict[str, Any]:
     alerts = db.get_alerts(limit=limit, trade_date=trade_date, level=level)
-    # 附加对应交易日的官方净申赎实锤数据，方便回看验证
-    share_cache: dict[str, float] = {}
-    for a in alerts:
-        td = a["trade_date"]
-        if td not in share_cache:
-            s_rows = db.get_shares_for_date(td)
-            share_cache[td] = round(sum(float(r.get("est_net_flow_yi") or 0.0) for r in s_rows), 2) if s_rows else None  # type: ignore[assignment]
-        a["official_day_flow_yi"] = share_cache[td]
+    attach_official_day_flows_to_alerts(db, alerts, service.get_watchlist_models())
     return {"alerts": alerts}
 
 

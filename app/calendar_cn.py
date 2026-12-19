@@ -99,8 +99,16 @@ def previous_trading_day(d: date | None = None) -> str:
 
 
 def latest_completed_trading_day(dt: datetime | None = None) -> str:
-    """获取最近一个已收盘（或正在交易）的交易日"""
+    """获取最近一个已开盘或已收盘的交易日（供分时图默认交易日定位）"""
     dt = dt or now_cn()
     if is_trading_day(dt.date()) and dt.time() >= time(9, 30):
+        return dt.date().strftime("%Y-%m-%d")
+    return previous_trading_day(dt.date())
+
+
+def latest_closed_trading_day(dt: datetime | None = None) -> str:
+    """获取最近一个严格已收盘（>= 15:00）的交易日（供盘后官方份额统计日期准入校验）"""
+    dt = dt or now_cn()
+    if is_trading_day(dt.date()) and dt.time() >= time(15, 0):
         return dt.date().strftime("%Y-%m-%d")
     return previous_trading_day(dt.date())

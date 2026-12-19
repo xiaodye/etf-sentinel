@@ -288,13 +288,14 @@ async def fetch_klines_batch(
     if not enabled:
         return {}
 
-    # 预加载官方每日净申赎映射: code -> {trade_date: est_net_flow_yi}
+    # 预加载官方每日净申赎映射: code -> {trade_date: est_net_flow_yi}（首日/缺口/缺价保持 None）
     flow_by_code: dict[str, dict[str, float]] = {}
     if period == "1d":
         for row in db.get_daily_shares_history(days=max(limit, 90)):
-            flow_by_code.setdefault(row["code"], {})[row["trade_date"]] = float(
-                row.get("est_net_flow_yi") or 0.0
-            )
+            if row.get("est_net_flow_yi") is not None:
+                flow_by_code.setdefault(row["code"], {})[row["trade_date"]] = float(
+                    row["est_net_flow_yi"]
+                )
 
     sem = asyncio.Semaphore(4)
     out: dict[str, dict[str, Any]] = {}
