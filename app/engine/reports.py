@@ -22,7 +22,7 @@ def build_close_report_card(
 
     total_turnover_yi = round(sum(q.amount for q in quotes) / 1e8, 2)
     known_main_quotes = [q for q in quotes if q.main_net_inflow is not None]
-    any_stale_main = any(q.main_flow_status == "stale" for q in known_main_quotes)
+    stale_main_quotes = [q for q in known_main_quotes if q.main_flow_status == "stale"]
     if not known_main_quotes:
         main_summary_md = "估算主力净流 **不可用（东财未连通）**"
     else:
@@ -30,8 +30,9 @@ def build_close_report_card(
             sum(float(q.main_net_inflow) for q in known_main_quotes if q.main_net_inflow is not None) / 1e8,
             2,
         )
-        if any_stale_main:
-            cutoff = max((q.main_flow_updated_at for q in known_main_quotes if q.main_flow_updated_at), default="--")
+        if stale_main_quotes:
+            stale_times = [q.main_flow_updated_at for q in stale_main_quotes if q.main_flow_updated_at]
+            cutoff = min(stale_times) if stale_times else "--"
             main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**（已过期，截至 `{cutoff[:5]}`）"
         else:
             main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**"

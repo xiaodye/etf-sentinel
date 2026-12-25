@@ -55,7 +55,7 @@ class SentinelService:
     def build_live_snapshot(self) -> dict[str, Any]:
         quotes = [q.model_dump() for q in self.detector.latest_quotes]
         groups: dict[str, dict[str, Any]] = {}
-        group_flow_counts: dict[str, dict[str, int]] = {}
+        group_flow_meta: dict[str, dict[str, Any]] = {}
         for q in quotes:
             g = q["index_group"]
             entry = groups.setdefault(
@@ -70,33 +70,47 @@ class SentinelService:
                     "total_amount_yi": 0.0,
                     "total_main_yi": 0.0,
                     "main_flow_status": "unavailable",
+                    "main_flow_updated_at": "",
                     "direction_bias": "NEUTRAL",
                 },
             )
-            counts = group_flow_counts.setdefault(g, {"live": 0, "stale": 0})
+            meta = group_flow_meta.setdefault(
+                g, {"live": 0, "stale": 0, "live_times": [], "stale_times": []}
+            )
             entry["etf_count"] += 1
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
             if q["main_net_inflow"] is not None:
                 entry["total_main_yi"] = round(
                     float(entry["total_main_yi"] or 0.0) + float(q["main_net_inflow"]) / 1e8, 2
                 )
+                upd_at = str(q.get("main_flow_updated_at") or "")
                 if q.get("main_flow_status") == "stale":
-                    counts["stale"] += 1
+                    meta["stale"] += 1
+                    if upd_at:
+                        meta["stale_times"].append(upd_at)
                 else:
-                    counts["live"] += 1
+                    meta["live"] += 1
+                    if upd_at:
+                        meta["live_times"].append(upd_at)
             if q["signal_level"] == "WARN":
                 entry["active_warn"] += 1
             elif q["signal_level"] == "STRONG":
                 entry["active_strong"] += 1
 
         for g, entry in groups.items():
-            counts = group_flow_counts[g]
-            if counts["live"] == 0 and counts["stale"] == 0:
+            meta = group_flow_meta[g]
+            if meta["live"] == 0 and meta["stale"] == 0:
                 entry["total_main_yi"] = None
                 entry["main_flow_status"] = "unavailable"
+                entry["main_flow_updated_at"] = ""
                 entry["direction_bias"] = "NEUTRAL"
             else:
-                entry["main_flow_status"] = "stale" if counts["stale"] > 0 else "live"
+                if meta["stale"] > 0:
+                    entry["main_flow_status"] = "stale"
+                    entry["main_flow_updated_at"] = min(meta["stale_times"]) if meta["stale_times"] else ""
+                else:
+                    entry["main_flow_status"] = "live"
+                    entry["main_flow_updated_at"] = max(meta["live_times"]) if meta["live_times"] else ""
                 if entry["total_main_yi"] > 1.0:
                     entry["direction_bias"] = "BUY"
                 elif entry["total_main_yi"] < -1.0:

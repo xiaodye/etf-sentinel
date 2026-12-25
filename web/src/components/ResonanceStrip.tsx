@@ -1,5 +1,11 @@
 import type { GroupSummary } from "../types/api";
-import { ashareTextClass, describeMainFlowYi, fmtSigned, getSignalVisualStyle } from "../lib/format";
+import {
+  STALE_FLOW_BADGE_CLASS,
+  ashareTextClass,
+  describeMainFlowYi,
+  fmtSigned,
+  getSignalVisualStyle,
+} from "../lib/format";
 
 interface ResonanceStripProps {
   groups: GroupSummary[];
@@ -62,7 +68,13 @@ export function ResonanceStrip({
             </div>
 
             {(() => {
-              const mf = describeMainFlowYi(g.total_main_yi, g.main_flow_status, 2, "亿");
+              const mf = describeMainFlowYi(
+                g.total_main_yi,
+                g.main_flow_status,
+                2,
+                "亿",
+                g.main_flow_updated_at
+              );
               return (
                 <div
                   className="flex items-baseline justify-between gap-1 text-xs tabular-nums"
@@ -74,9 +86,7 @@ export function ResonanceStrip({
                   <span className={`inline-flex items-baseline gap-1 font-mono font-medium ${mf.colorCls}`}>
                     <span>{mf.text}</span>
                     {mf.staleLabel && (
-                      <span className="text-[10px] font-normal text-[#d97706] dark:text-[#e5a93c]">
-                        已过期
-                      </span>
+                      <span className={STALE_FLOW_BADGE_CLASS}>{mf.staleLabel}</span>
                     )}
                   </span>
                 </div>

@@ -9,12 +9,12 @@ import type {
   RealtimeQuote,
 } from "../types/api";
 import {
+  STALE_FLOW_BADGE_CLASS,
   ashareTextClass,
-  describeMainFlowYi,
+  describeQuoteMainFlow,
   fmtSigned,
   formatAlertBadge,
   getSignalVisualStyle,
-  yuanToNullableYi,
 } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
@@ -218,13 +218,7 @@ export function EtfGridWall({
         <div className={`grid gap-4 ${gridColsClass}`}>
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
-            const mf = describeMainFlowYi(
-              yuanToNullableYi(q.main_net_inflow),
-              q.main_flow_status,
-              1,
-              "",
-              q.main_flow_updated_at
-            );
+            const mf = describeQuoteMainFlow(q, 1, "");
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
@@ -361,9 +355,7 @@ export function EtfGridWall({
                     <div className="flex items-center gap-1 text-muted">
                       <span>全天 / 主力</span>
                       {mf.staleLabel && (
-                        <span className="text-[10px] text-[#d97706] dark:text-[#e5a93c]">
-                          (已过期)
-                        </span>
+                        <span className={STALE_FLOW_BADGE_CLASS}>({mf.staleLabel})</span>
                       )}
                     </div>
                     <div className="mt-1 font-mono font-medium text-foreground">
@@ -421,13 +413,7 @@ export function EtfGridWall({
                 ) : (
                   filteredQuotes.map((q) => {
                     const amtYi = (q.amount || 0) / 1e8;
-                    const mf = describeMainFlowYi(
-                      yuanToNullableYi(q.main_net_inflow),
-                      q.main_flow_status,
-                      2,
-                      "",
-                      q.main_flow_updated_at
-                    );
+                    const mf = describeQuoteMainFlow(q, 2, "");
                     return (
                       <tr
                         key={q.code}
@@ -479,7 +465,7 @@ export function EtfGridWall({
                         >
                           <span>{mf.text}</span>
                           {mf.staleLabel && (
-                            <span className="ml-1 text-[10px] font-normal text-[#d97706] dark:text-[#e5a93c]">
+                            <span className={`ml-1 ${STALE_FLOW_BADGE_CLASS}`}>
                               ({mf.staleLabel})
                             </span>
                           )}

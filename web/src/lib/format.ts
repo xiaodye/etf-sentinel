@@ -1,4 +1,7 @@
-import type { MainFlowStatus } from "../types/api";
+import type { MainFlowStatus, RealtimeQuote } from "../types/api";
+
+export const STALE_FLOW_BADGE_CLASS =
+  "text-[10px] font-normal text-[#d97706] dark:text-[#e5a93c]";
 
 export function fmtSigned(v: number | null | undefined, digits = 2, suffix = ""): string {
   const n = Number(v || 0);
@@ -61,8 +64,28 @@ export function describeMainFlowYi(
   };
 }
 
+export function formatDirectionCn(dir: string): string {
+  if (dir === "BUY") return "护盘";
+  if (dir === "SELL") return "派发";
+  return "分歧";
+}
+
 export function yuanToNullableYi(yuan: number | null | undefined): number | null {
   return yuan === null || yuan === undefined ? null : yuan / 1e8;
+}
+
+export function describeQuoteMainFlow(
+  q: Pick<RealtimeQuote, "main_net_inflow" | "main_flow_status" | "main_flow_updated_at">,
+  digits = 2,
+  suffix = ""
+): MainFlowDisplay {
+  return describeMainFlowYi(
+    yuanToNullableYi(q.main_net_inflow),
+    q.main_flow_status,
+    digits,
+    suffix,
+    q.main_flow_updated_at
+  );
 }
 
 export function formatAlertBadge(level: string, dir: string): string {

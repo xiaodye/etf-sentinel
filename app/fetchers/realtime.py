@@ -58,15 +58,6 @@ def _build_symbol_maps(
     return all_codes, watch_mc_map, bench_lookup
 
 
-def _safe_float(v: Any, default: float = 0.0) -> float:
-    if v is None or v == "-" or v == "":
-        return default
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return default
-
-
 def _safe_optional_float(v: Any) -> float | None:
     if v is None or v == "-" or v == "":
         return None
@@ -74,6 +65,11 @@ def _safe_optional_float(v: Any) -> float | None:
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def _safe_float(v: Any, default: float = 0.0) -> float:
+    parsed = _safe_optional_float(v)
+    return default if parsed is None else parsed
 
 
 async def fetch_eastmoney_batch(

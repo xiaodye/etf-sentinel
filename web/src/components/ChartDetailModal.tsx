@@ -9,7 +9,7 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
-import { ashareTextClass, describeMainFlowYi, fmtSigned, yuanToNullableYi } from "../lib/format";
+import { ashareTextClass, describeQuoteMainFlow, fmtSigned } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
 
@@ -64,13 +64,7 @@ export function ChartDetailModal({
   if (!quote) return null;
 
   const amtYi = (quote.amount || 0) / 1e8;
-  const mf = describeMainFlowYi(
-    yuanToNullableYi(quote.main_net_inflow),
-    quote.main_flow_status,
-    2,
-    " 亿元",
-    quote.main_flow_updated_at
-  );
+  const mf = describeQuoteMainFlow(quote, 2, " 亿元");
 
   const stats = [
     {

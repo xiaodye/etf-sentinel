@@ -294,12 +294,29 @@ def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_va
     snap_stale = svc.build_live_snapshot()
     assert snap_stale["groups"][0]["total_main_yi"] == 3.0
     assert snap_stale["groups"][0]["main_flow_status"] == "stale"
+    assert snap_stale["groups"][0]["main_flow_updated_at"] == "10:01:54"
 
+    # Mixed live (15:00) + stale (10:01:54) quotes in 15:10 close report must show the stale cutoff (10:01), not 15:00
+    mixed_quotes = [
+        *det.latest_quotes,
+        RealtimeQuote(
+            code="510310",
+            name="沪深300ETF易方达",
+            exchange="SH",
+            index_group="HS300",
+            price=4.000,
+            amount=500_000_000.0,
+            main_net_inflow=100_000_000.0,
+            main_flow_status="live",
+            main_flow_updated_at="15:00:00",
+            quote_source="tencent",
+        ),
+    ]
     close_stale_str = json.dumps(
-        build_close_report_card(db, det.latest_quotes, {}, trade_date="2026-12-11"),
+        build_close_report_card(db, mixed_quotes, {}, trade_date="2026-12-11"),
         ensure_ascii=False,
     )
-    assert "已过期" in close_stale_str
+    assert "已过期，截至 `10:01`" in close_stale_str
 
     # Next trading day with Eastmoney down from market open -> cache cleared, unavailable (None)
     next_day = datetime(2026, 12, 14, 9, 31, 0, tzinfo=SH_TZ)

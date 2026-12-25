@@ -32,6 +32,7 @@ export interface GroupSummary {
   total_amount_yi: number;
   total_main_yi: number | null;
   main_flow_status?: MainFlowStatus;
+  main_flow_updated_at?: string;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
