@@ -13,6 +13,7 @@ def build_close_report_card(
     quotes: list[RealtimeQuote],
     benchmarks: dict[str, dict[str, Any]],
     trade_date: str | None = None,
+    degraded_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """15:10 收盘量价异动快报"""
     trade_date = trade_date or latest_completed_trading_day()
@@ -79,6 +80,12 @@ def build_close_report_card(
     else:
         sections.append("**今日盘中异动回放：** 全天未触发显著放量/共振异常，盘面相对平稳。")
 
+    if degraded_items:
+        deg_lines = ["**系统健康附注（当前非致命降级状态）：**"]
+        for item in degraded_items:
+            deg_lines.append(f"- ⚠️ **{item['label']}**：{item['detail']}")
+        sections.append("\n".join(deg_lines))
+
     return FeishuNotifier.build_summary_card(
         title=f"📊 15:10 收盘量价快报（{trade_date}）",
         template="blue",
@@ -91,6 +98,7 @@ def build_close_report_card(
 def build_preopen_share_report_card(
     db: Database,
     target_date: str | None = None,
+    last_share_sync: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """08:45 盘前交易所官方份额实锤报告（沪市锚定报告日，深市未更新或跨日缺口显式隔离标注）"""
     trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day()
@@ -145,6 +153,9 @@ def build_preopen_share_report_card(
             f"\n⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只"
             f" ｜ 未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
         )
+    szse_dropped = str((last_share_sync or {}).get("szse_dropped_reason") or "").strip()
+    if szse_dropped:
+        coverage_note += f"\n⚠️ 深市快照防护：本次深交所数据因日期校验未通过已丢弃（{szse_dropped}）"
 
     headline = (
         f"📅 核对交易日：`{trade_date}`（统计时间 `{now_cn().strftime('%m-%d %H:%M')}`）\n"

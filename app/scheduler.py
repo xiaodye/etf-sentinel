@@ -23,7 +23,7 @@ from app.config import BENCHMARK_INDICES, settings
 from app.db import Database
 from app.engine.detector import AnomalyDetector
 from app.engine.reports import build_close_report_card, build_preopen_share_report_card
-from app.fetchers._sources import EM_COOLDOWN_SEC, get_eastmoney_health_state
+from app.fetchers._sources import get_eastmoney_health_state
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.realtime import fetch_realtime_quotes
 from app.fetchers.shares import sync_official_shares
@@ -33,76 +33,148 @@ from app.sse import SSEBroadcaster
 
 logger = logging.getLogger(__name__)
 
+QUOTE_DEGRADED_ALERT_SEC: float = 300.0  # 主行情持续退化满 5 分钟触发核心失明 HEALTH 告警
+
 
 @dataclass
-class EastmoneyOutageTracker:
-    """交易时段东财主力流连续不可用状态机（按日复位，30 分钟每日一次告警 + 恢复通知）"""
+class CoreHealthMonitor:
+    """
+    交易时段核心健康状态追踪器：
+    - 记录东财可选主力流不可用起始时间（仅用于看板/日报展示，不独立推送飞书）
+    - 仅对核心监控失明故障推送盘中 HEALTH 告警（每类每交易日最多 1 次 + 恢复通知）：
+      1) quote_degraded：主行情降级新浪或缺失启用标的，交易时段连续满 5 分钟
+      2) baseline_insufficient：启动回填非 running 后仍有启用标的基线 < 3 日
+    """
 
     tracking_date: str = ""
-    down_since: datetime | None = None
-    degraded_alert_date: str = ""
-    recovery_pending: bool = False
+    em_down_since: datetime | None = None
+    quote_degraded_since: datetime | None = None
+    quote_alert_date: str = ""
+    quote_recovery_pending: bool = False
+    baseline_alert_date: str = ""
+    baseline_recovery_pending: bool = False
 
     def _reset_if_new_day(self, trade_date: str) -> None:
         if trade_date != self.tracking_date:
             self.tracking_date = trade_date
-            self.down_since = None
-            self.recovery_pending = False
+            self.em_down_since = None
+            self.quote_degraded_since = None
+            self.quote_recovery_pending = False
+            self.baseline_recovery_pending = False
 
-    def active_down_since(self, trade_date: str) -> datetime | None:
-        return self.down_since if self.tracking_date == trade_date else None
+    def active_em_down_since(self, trade_date: str) -> datetime | None:
+        return self.em_down_since if self.tracking_date == trade_date else None
 
-    def sync_clock(self, now: datetime, *, em_is_live: bool) -> None:
+    def active_quote_degraded_since(self, trade_date: str) -> datetime | None:
+        return self.quote_degraded_since if self.tracking_date == trade_date else None
+
+    def sync_clocks(
+        self, now: datetime, *, em_is_live: bool, quote_is_degraded: bool
+    ) -> None:
         self._reset_if_new_day(now.strftime("%Y-%m-%d"))
         if not is_trading_time(now):
             return
         if em_is_live:
-            self.down_since = None
-        elif self.down_since is None:
-            self.down_since = now
+            self.em_down_since = None
+        elif self.em_down_since is None:
+            self.em_down_since = now
 
-    def evaluate_alert(self, now: datetime, *, em_is_live: bool) -> AlertRecord | None:
+        if not quote_is_degraded:
+            self.quote_degraded_since = None
+        elif self.quote_degraded_since is None:
+            self.quote_degraded_since = now
+
+    def evaluate_alerts(
+        self,
+        now: datetime,
+        *,
+        quote_degraded_item: dict[str, Any] | None,
+        baseline_insufficient_item: dict[str, Any] | None,
+        backfill_status: str,
+    ) -> list[AlertRecord]:
         trade_date = now.strftime("%Y-%m-%d")
+        ts_str = now.strftime("%Y-%m-%d %H:%M:%S")
         self._reset_if_new_day(trade_date)
-        if em_is_live:
-            if not self.recovery_pending:
-                return None
-            self.recovery_pending = False
-            return AlertRecord(
-                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                trade_date=trade_date,
-                level="HEALTH",
-                direction="NEUTRAL",
-                category="SYSTEM",
-                title="✅ 东财主力资金流已恢复正常",
-                summary="东方财富主力资金流探测恢复成功，主力/超大单/大单因子已重新参与盘中方向评估。",
-                metrics={"degraded_code": "eastmoney_unavailable", "recovered": True},
-            )
+        emitted: list[AlertRecord] = []
 
-        if self.down_since is None or self.degraded_alert_date == trade_date:
-            return None
+        # 1) 主行情降级新浪或缺失启用标的（连续满 5 分钟告警 + 恢复通知）
+        if quote_degraded_item is None:
+            if self.quote_recovery_pending:
+                self.quote_recovery_pending = False
+                emitted.append(
+                    AlertRecord(
+                        ts=ts_str,
+                        trade_date=trade_date,
+                        level="HEALTH",
+                        direction="NEUTRAL",
+                        category="SYSTEM",
+                        title="✅ 主行情源已恢复正常",
+                        summary="腾讯主行情已恢复正常覆盖全部启用监控标的，内外盘与量价指标恢复完整。",
+                        metrics={"degraded_code": "quote_degraded", "recovered": True},
+                    )
+                )
+        elif (
+            self.quote_degraded_since is not None
+            and self.quote_alert_date != trade_date
+        ):
+            down_sec = trading_elapsed_seconds(self.quote_degraded_since, now)
+            if down_sec >= QUOTE_DEGRADED_ALERT_SEC:
+                self.quote_alert_date = trade_date
+                self.quote_recovery_pending = True
+                down_min = int(round(down_sec / 60.0))
+                emitted.append(
+                    AlertRecord(
+                        ts=ts_str,
+                        trade_date=trade_date,
+                        level="HEALTH",
+                        direction="NEUTRAL",
+                        category="SYSTEM",
+                        title="⚠️ 主行情源持续退化（已满 5 分钟）",
+                        summary=f"交易时段持续 {down_min} 分钟：{quote_degraded_item['detail']}",
+                        metrics={
+                            "degraded_code": "quote_degraded",
+                            "down_minutes": down_min,
+                        },
+                    )
+                )
 
-        down_sec = trading_elapsed_seconds(self.down_since, now)
-        if down_sec < EM_COOLDOWN_SEC:
-            return None
+        # 2) 分时基线不足 3 日（避开冷启动 backfill_status == "running"）
+        if backfill_status != "running":
+            if baseline_insufficient_item is None:
+                if self.baseline_recovery_pending:
+                    self.baseline_recovery_pending = False
+                    emitted.append(
+                        AlertRecord(
+                            ts=ts_str,
+                            trade_date=trade_date,
+                            level="HEALTH",
+                            direction="NEUTRAL",
+                            category="SYSTEM",
+                            title="✅ 分时基线已恢复正常",
+                            summary="全部启用监控标的已具备至少 3 个交易日历史分时基线，量比检测恢复正常。",
+                            metrics={"degraded_code": "baseline_insufficient", "recovered": True},
+                        )
+                    )
+            elif self.baseline_alert_date != trade_date:
+                self.baseline_alert_date = trade_date
+                self.baseline_recovery_pending = True
+                emitted.append(
+                    AlertRecord(
+                        ts=ts_str,
+                        trade_date=trade_date,
+                        level="HEALTH",
+                        direction="NEUTRAL",
+                        category="SYSTEM",
+                        title="⚠️ 分时基线不足 3 日（5 日回填异常）",
+                        summary=(
+                            f"{baseline_insufficient_item['detail']}。"
+                            "基线缺失可能导致盘中量比失效，请检查腾讯 5 日分时接口或手动重启回填。"
+                        ),
+                        metrics={"degraded_code": "baseline_insufficient"},
+                    )
+                )
 
-        self.degraded_alert_date = trade_date
-        self.recovery_pending = True
-        down_min = int(round(down_sec / 60.0))
-        return AlertRecord(
-            ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-            trade_date=trade_date,
-            level="HEALTH",
-            direction="NEUTRAL",
-            category="SYSTEM",
-            title="⚠️ 东财主力资金流已连续不可用 30 分钟",
-            summary=(
-                f"东方财富主力资金流接口在交易时段已连续不可用 {down_min} 分钟并处于长熔断冷却。"
-                "核心量价、5 日分时基线与官方份额主链路仍由腾讯数据源正常驱动，"
-                "主力流因子暂不参与方向投票，系统每 30 分钟自动探测恢复。"
-            ),
-            metrics={"degraded_code": "eastmoney_unavailable", "down_minutes": down_min},
-        )
+        return emitted
 
 
 class SentinelService:
@@ -125,7 +197,7 @@ class SentinelService:
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
-        self._em_outage = EastmoneyOutageTracker()
+        self._health_monitor = CoreHealthMonitor()
 
     def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """汇总全部非致命降级状态供 /api/live、SSE 与 /api/health 常驻展示（不触发飞书推送）"""
@@ -141,7 +213,7 @@ class SentinelService:
         em_state = get_eastmoney_health_state(now_ts)
         has_quotes = bool(self.detector.latest_quotes)
         em_missing_in_live = has_quotes and not self.detector.is_eastmoney_live
-        active_down_since = self._em_outage.active_down_since(today_str)
+        active_down_since = self._health_monitor.active_em_down_since(today_str)
         if em_state["in_cooldown"] or em_missing_in_live or active_down_since is not None:
             parts: list[str] = []
             if em_state["in_cooldown"]:
@@ -435,6 +507,15 @@ class SentinelService:
             record.push_error = "unconfigured"
         self._persist_and_broadcast_alert(record)
 
+    def _is_quote_degraded_now(self) -> bool:
+        if not self.detector.latest_quotes:
+            return False
+        if self.detector.is_sina_fallback:
+            return True
+        enabled_codes = {w.code for w in self.get_watchlist_models() if w.enabled}
+        returned_codes = {q.code for q in self.detector.latest_quotes}
+        return bool(enabled_codes - returned_codes)
+
     async def refresh_snapshot_now(
         self, evaluate_alerts: bool = False, now: datetime | None = None
     ) -> list[AlertRecord]:
@@ -451,7 +532,11 @@ class SentinelService:
             record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
         )
-        self._em_outage.sync_clock(now, em_is_live=self.detector.is_eastmoney_live)
+        self._health_monitor.sync_clocks(
+            now,
+            em_is_live=self.detector.is_eastmoney_live,
+            quote_is_degraded=self._is_quote_degraded_now(),
+        )
         self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
         return alerts
 
@@ -489,13 +574,19 @@ class SentinelService:
 
             self.detector.consecutive_errors = 0
 
-            # 检查东财主力流 30 分钟连续不可用健康告警与恢复通知
+            # 检查核心监控失明告警（主行情退化满 5m / 基线不足 3 日）与恢复通知；东财与份额不独立弹窗
             muted = self.detector.is_muted(now)
-            em_alert = self._em_outage.evaluate_alert(
-                now, em_is_live=self.detector.is_eastmoney_live
+            degraded_by_code = {
+                item["code"]: item for item in self.build_degraded_items(now=now)
+            }
+            health_alerts = self._health_monitor.evaluate_alerts(
+                now,
+                quote_degraded_item=degraded_by_code.get("quote_degraded"),
+                baseline_insufficient_item=degraded_by_code.get("baseline_insufficient"),
+                backfill_status=self.backfill_status,
             )
-            if em_alert is not None:
-                await self._dispatch_health_alert(em_alert, muted)
+            for h_rec in health_alerts:
+                await self._dispatch_health_alert(h_rec, muted)
 
             # 处理新产生的盘中异动告警
             thresholds = self.db.get_thresholds()
@@ -561,7 +652,10 @@ class SentinelService:
             logger.warning("Close minute/benchmark sync error: %s", e)
 
         card = build_close_report_card(
-            self.db, self.detector.latest_quotes, self.detector.latest_benchmarks
+            self.db,
+            self.detector.latest_quotes,
+            self.detector.latest_benchmarks,
+            degraded_items=self.build_degraded_items(now=now),
         )
         ok, err = await self.notifier.send_card(card)
         return {"pushed": ok, "error": err}
@@ -589,7 +683,9 @@ class SentinelService:
         await sync_benchmark_klines(self.db, limit=15, client=client)
         sync_res = await sync_official_shares(self.db, wl, backfill_days=3, client=client)
         self.last_share_sync = sync_res
-        card, trade_date = build_preopen_share_report_card(self.db)
+        card, trade_date = build_preopen_share_report_card(
+            self.db, last_share_sync=sync_res
+        )
         ok, err = await self.notifier.send_card(card)
         return {"trade_date": trade_date, "sync": sync_res, "pushed": ok, "error": err}
 
