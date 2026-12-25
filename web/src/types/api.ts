@@ -1,3 +1,16 @@
+export type DegradedItemCode =
+  | "eastmoney_unavailable"
+  | "baseline_insufficient"
+  | "quote_degraded"
+  | "shares_attention";
+
+export interface DegradedItem {
+  code: DegradedItemCode;
+  severity: "warning" | "info";
+  label: string;
+  detail: string;
+}
+
 export interface HealthResponse {
   status: string;
   now: string;
@@ -9,6 +22,7 @@ export interface HealthResponse {
   backfill_status: string;
   muted: boolean;
   mute_state: { muted_until?: string | null };
+  degraded_items?: DegradedItem[];
 }
 
 export interface BenchmarkQuote {
@@ -84,6 +98,7 @@ export interface LiveResponse {
   mute_state: { muted_until: string | null };
   feishu_configured: boolean;
   backfill_status: string;
+  degraded_items?: DegradedItem[];
   benchmarks: Record<string, BenchmarkQuote>;
   groups: GroupSummary[];
   quotes: RealtimeQuote[];

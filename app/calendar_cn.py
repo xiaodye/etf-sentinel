@@ -188,3 +188,26 @@ def recent_trading_minute_labels(dt: datetime, minutes: int) -> list[str]:
     end_idx = _ACTIVE_MINUTE_INDEX.get(endpoint, len(ACTIVE_TRADING_MINUTE_LABELS) - 1)
     start_idx = max(0, end_idx - minutes + 1)
     return list(ACTIVE_TRADING_MINUTE_LABELS[start_idx : end_idx + 1])
+
+
+def trading_elapsed_seconds(start: datetime, end: datetime) -> float:
+    """计算同一交易日内 [start, end] 落在交易时段（09:25–11:30、13:00–15:00）内的有效秒数"""
+    if end <= start or start.date() != end.date():
+        return 0.0
+    sessions = (
+        (
+            start.replace(hour=9, minute=25, second=0, microsecond=0),
+            start.replace(hour=11, minute=30, second=0, microsecond=0),
+        ),
+        (
+            start.replace(hour=13, minute=0, second=0, microsecond=0),
+            start.replace(hour=15, minute=0, second=0, microsecond=0),
+        ),
+    )
+    elapsed = 0.0
+    for s_start, s_end in sessions:
+        ov_start = max(start, s_start)
+        ov_end = min(end, s_end)
+        if ov_end > ov_start:
+            elapsed += (ov_end - ov_start).total_seconds()
+    return elapsed

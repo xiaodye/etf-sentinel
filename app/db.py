@@ -230,6 +230,26 @@ class Database:
         bmap, _ = self.get_minute_baseline_with_days(code, exclude_date, lookback_days)
         return bmap
 
+    def get_minute_baseline_days_by_codes(
+        self, codes: list[str], exclude_date: str
+    ) -> dict[str, int]:
+        """批量查询一组 ETF 严格早于 exclude_date 的历史分时基线交易日天数"""
+        if not codes:
+            return {}
+        placeholders = ",".join("?" for _ in codes)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT code, COUNT(DISTINCT trade_date) AS days_count
+                FROM minute_bars
+                WHERE code IN ({placeholders}) AND trade_date < ?
+                GROUP BY code
+                """,
+                [*codes, exclude_date],
+            ).fetchall()
+            counts = {str(r["code"]): int(r["days_count"] or 0) for r in rows}
+            return {c: counts.get(c, 0) for c in codes}
+
     def get_intraday_bars(self, code: str, trade_date: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(

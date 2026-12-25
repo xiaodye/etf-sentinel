@@ -16,10 +16,11 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import type { BenchmarkQuote, HealthResponse, LiveResponse } from "../types/api";
+import type { BenchmarkQuote, DegradedItem, HealthResponse, LiveResponse } from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import type { SseConnectionState } from "../lib/sse";
 import { useTheme, type ThemeMode } from "../lib/theme";
+import { DegradedStatusPopover } from "./DegradedStatusPopover";
 
 interface TopNavbarProps {
   live?: LiveResponse;
@@ -72,6 +73,7 @@ export function TopNavbar({
   const backfillStatus = live?.backfill_status || health?.backfill_status || "";
   const feishuConfigured = Boolean(live?.feishu_configured ?? health?.feishu_configured);
   const muted = Boolean(live?.muted ?? health?.muted);
+  const degradedItems: DegradedItem[] = live?.degraded_items ?? health?.degraded_items ?? [];
   const benchmarks: Record<string, BenchmarkQuote> = live?.benchmarks || {};
   const isTrading = marketStatus.includes("交易中") || marketStatus.includes("竞价");
 
@@ -173,6 +175,8 @@ export function TopNavbar({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          <DegradedStatusPopover items={degradedItems} />
+
           {backfillStatus && (
             <Chip
               size="sm"

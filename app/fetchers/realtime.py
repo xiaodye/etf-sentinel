@@ -249,6 +249,7 @@ async def fetch_realtime_quotes(
     watchlist: list[WatchlistItem],
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
+    now_ts: float | None = None,
 ) -> tuple[list[RealtimeQuote], dict[str, dict[str, Any]], str]:
     """
     融合采集：
@@ -270,7 +271,7 @@ async def fetch_realtime_quotes(
     sina_err: Exception | None = None
 
     async with managed_http_client(client=client, transport=transport) as active_client:
-        use_em = try_acquire_eastmoney()
+        use_em = try_acquire_eastmoney(now_ts=now_ts)
         if use_em:
             em_res, tx_res = await asyncio.gather(
                 fetch_eastmoney_batch(active_client, enabled),
@@ -279,14 +280,14 @@ async def fetch_realtime_quotes(
             )
             if isinstance(em_res, BaseException):
                 logger.warning("Eastmoney realtime fetch failed: %s", em_res)
-                record_eastmoney_failure()
+                record_eastmoney_failure(now_ts=now_ts)
             else:
                 em_etfs, _ = em_res
                 if em_etfs:
                     record_eastmoney_success()
                     em_ok = True
                 else:
-                    record_eastmoney_failure()
+                    record_eastmoney_failure(now_ts=now_ts)
         else:
             tx_res_list = await asyncio.gather(
                 fetch_tencent_batch(active_client, enabled),

@@ -93,6 +93,18 @@ class AlertRecord(BaseModel):
     push_error: str = ""
 
 
+class DegradedItem(BaseModel):
+    code: Literal[
+        "eastmoney_unavailable",
+        "baseline_insufficient",
+        "quote_degraded",
+        "shares_attention",
+    ]
+    severity: Literal["warning", "info"] = "warning"
+    label: str
+    detail: str
+
+
 class DailyShareRecord(BaseModel):
     trade_date: str
     code: str
