@@ -358,7 +358,10 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     svc = SentinelService(test_db, transport=httpx.MockTransport(handler))
     # Keep backfill_status="running" so baseline_insufficient doesn't push Feishu on this first poll
     svc.backfill_status = "running"
-    svc.last_share_sync = {"szse_dropped_reason": "非交易日 2026-12-26"}
+    svc.last_share_sync = {
+        "szse_dropped_reason": "non_trading_day",
+        "szse_raw_date": "2026-12-26",
+    }
     monkeypatch.setattr(main_module, "db", test_db)
     monkeypatch.setattr(main_module, "service", svc)
 
@@ -383,9 +386,9 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     assert set(health_items.keys()) == sse_codes
     assert "159919" in live_items["quote_degraded"]["detail"]
     assert "新浪" in live_items["quote_degraded"]["detail"]
-    assert "2026-12-26" in live_items["shares_attention"]["detail"]
+    assert "非交易日 2026-12-26" in live_items["shares_attention"]["detail"]
 
-    # 08:45 pre-open report card surfaces szse_dropped_reason when present
+    # 08:45 pre-open report card surfaces formatted szse_dropped_reason + szse_raw_date
     preopen_card, _ = build_preopen_share_report_card(test_db, last_share_sync=svc.last_share_sync)
     assert "非交易日 2026-12-26" in json.dumps(preopen_card, ensure_ascii=False)
 

@@ -8,6 +8,25 @@ from app.models import DailyShareRecord, RealtimeQuote, WatchlistItem, estimate_
 from app.notifier.feishu import FeishuNotifier
 
 
+def format_szse_dropped_detail(last_share_sync: dict[str, Any] | None) -> str:
+    """格式化深交所快照日期校验丢弃原因（结合机器码与原始日期字符串）"""
+    if not last_share_sync:
+        return ""
+    reason = str(last_share_sync.get("szse_dropped_reason") or "").strip()
+    if not reason:
+        return ""
+    reason_labels = {
+        "non_trading_day": "非交易日",
+        "future_or_unclosed_date": "未收盘或未来日期",
+        "invalid_date_format": "日期格式异常",
+    }
+    label = reason_labels.get(reason, reason)
+    raw_date = str(last_share_sync.get("szse_raw_date") or "").strip()
+    if raw_date and raw_date not in label:
+        return f"{label} {raw_date}"
+    return label
+
+
 def build_close_report_card(
     db: Database,
     quotes: list[RealtimeQuote],
@@ -153,7 +172,7 @@ def build_preopen_share_report_card(
             f"\n⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只"
             f" ｜ 未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
         )
-    szse_dropped = str((last_share_sync or {}).get("szse_dropped_reason") or "").strip()
+    szse_dropped = format_szse_dropped_detail(last_share_sync)
     if szse_dropped:
         coverage_note += f"\n⚠️ 深市快照防护：本次深交所数据因日期校验未通过已丢弃（{szse_dropped}）"
 

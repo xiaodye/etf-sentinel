@@ -10,6 +10,7 @@ interface DegradedStatusPopoverProps {
 export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
   const [open, setOpen] = useState(false);
   const pinnedRef = useRef(false);
+  const triggerPointerDownRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
 
   const cancelClose = () => {
@@ -50,6 +51,14 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
 
   const handleOpenChange = (nextOpen: boolean) => {
     cancelClose();
+    const clickedTriggerWhileHovered =
+      !nextOpen && triggerPointerDownRef.current && !pinnedRef.current;
+    triggerPointerDownRef.current = false;
+    if (clickedTriggerWhileHovered) {
+      pinnedRef.current = true;
+      setOpen(true);
+      return;
+    }
     pinnedRef.current = nextOpen;
     setOpen(nextOpen);
   };
@@ -60,6 +69,9 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
         size="sm"
         variant="outline"
         aria-label={`系统降级提示：当前 ${items.length} 项`}
+        onPointerDown={() => {
+          triggerPointerDownRef.current = true;
+        }}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         className="h-8 gap-1.5 rounded-lg border-[#d97706]/40 bg-[#d97706]/10 px-2.5 text-xs font-medium text-[#b45309] hover:bg-[#d97706]/15 dark:border-[#e5a93c]/40 dark:bg-[#e5a93c]/12 dark:text-[#e5a93c] dark:hover:bg-[#e5a93c]/20"
@@ -88,7 +100,7 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
                 系统降级诊断 ({items.length})
               </Popover.Heading>
             </div>
-            <span className="font-mono text-[11px] text-muted">仅看板常驻提示</span>
+            <span className="font-mono text-[11px] text-muted">分级健康诊断</span>
           </div>
           <div className="max-h-80 divide-y divide-border overflow-y-auto">
             {items.map((item) => {

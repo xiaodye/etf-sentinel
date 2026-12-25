@@ -45,6 +45,9 @@ def _serve_spa_index() -> FileResponse:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if settings.auto_backfill_on_startup:
+        # 提前标记 running，避免启动瞬间首轮轮询误报 baseline_insufficient
+        service.backfill_status = "running"
     await service.start()
     if settings.auto_backfill_on_startup:
         asyncio.create_task(service.run_startup_backfill())

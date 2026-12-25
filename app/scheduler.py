@@ -22,7 +22,11 @@ from app.calendar_cn import (
 from app.config import BENCHMARK_INDICES, settings
 from app.db import Database
 from app.engine.detector import AnomalyDetector
-from app.engine.reports import build_close_report_card, build_preopen_share_report_card
+from app.engine.reports import (
+    build_close_report_card,
+    build_preopen_share_report_card,
+    format_szse_dropped_detail,
+)
 from app.fetchers._sources import get_eastmoney_health_state
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.realtime import fetch_realtime_quotes
@@ -65,8 +69,23 @@ class CoreHealthMonitor:
     def active_em_down_since(self, trade_date: str) -> datetime | None:
         return self.em_down_since if self.tracking_date == trade_date else None
 
-    def active_quote_degraded_since(self, trade_date: str) -> datetime | None:
-        return self.quote_degraded_since if self.tracking_date == trade_date else None
+    @staticmethod
+    def _build_health_alert(
+        now: datetime,
+        title: str,
+        summary: str,
+        metrics: dict[str, Any],
+    ) -> AlertRecord:
+        return AlertRecord(
+            ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+            trade_date=now.strftime("%Y-%m-%d"),
+            level="HEALTH",
+            direction="NEUTRAL",
+            category="SYSTEM",
+            title=title,
+            summary=summary,
+            metrics=metrics,
+        )
 
     def sync_clocks(
         self, now: datetime, *, em_is_live: bool, quote_is_degraded: bool
@@ -88,12 +107,11 @@ class CoreHealthMonitor:
         self,
         now: datetime,
         *,
-        quote_degraded_item: dict[str, Any] | None,
-        baseline_insufficient_item: dict[str, Any] | None,
+        quote_degraded_item: DegradedItem | None,
+        baseline_insufficient_item: DegradedItem | None,
         backfill_status: str,
     ) -> list[AlertRecord]:
         trade_date = now.strftime("%Y-%m-%d")
-        ts_str = now.strftime("%Y-%m-%d %H:%M:%S")
         self._reset_if_new_day(trade_date)
         emitted: list[AlertRecord] = []
 
@@ -102,12 +120,8 @@ class CoreHealthMonitor:
             if self.quote_recovery_pending:
                 self.quote_recovery_pending = False
                 emitted.append(
-                    AlertRecord(
-                        ts=ts_str,
-                        trade_date=trade_date,
-                        level="HEALTH",
-                        direction="NEUTRAL",
-                        category="SYSTEM",
+                    self._build_health_alert(
+                        now,
                         title="✅ 主行情源已恢复正常",
                         summary="腾讯主行情已恢复正常覆盖全部启用监控标的，内外盘与量价指标恢复完整。",
                         metrics={"degraded_code": "quote_degraded", "recovered": True},
@@ -123,14 +137,10 @@ class CoreHealthMonitor:
                 self.quote_recovery_pending = True
                 down_min = int(round(down_sec / 60.0))
                 emitted.append(
-                    AlertRecord(
-                        ts=ts_str,
-                        trade_date=trade_date,
-                        level="HEALTH",
-                        direction="NEUTRAL",
-                        category="SYSTEM",
+                    self._build_health_alert(
+                        now,
                         title="⚠️ 主行情源持续退化（已满 5 分钟）",
-                        summary=f"交易时段持续 {down_min} 分钟：{quote_degraded_item['detail']}",
+                        summary=f"交易时段持续 {down_min} 分钟：{quote_degraded_item.detail}",
                         metrics={
                             "degraded_code": "quote_degraded",
                             "down_minutes": down_min,
@@ -144,12 +154,8 @@ class CoreHealthMonitor:
                 if self.baseline_recovery_pending:
                     self.baseline_recovery_pending = False
                     emitted.append(
-                        AlertRecord(
-                            ts=ts_str,
-                            trade_date=trade_date,
-                            level="HEALTH",
-                            direction="NEUTRAL",
-                            category="SYSTEM",
+                        self._build_health_alert(
+                            now,
                             title="✅ 分时基线已恢复正常",
                             summary="全部启用监控标的已具备至少 3 个交易日历史分时基线，量比检测恢复正常。",
                             metrics={"degraded_code": "baseline_insufficient", "recovered": True},
@@ -159,15 +165,11 @@ class CoreHealthMonitor:
                 self.baseline_alert_date = trade_date
                 self.baseline_recovery_pending = True
                 emitted.append(
-                    AlertRecord(
-                        ts=ts_str,
-                        trade_date=trade_date,
-                        level="HEALTH",
-                        direction="NEUTRAL",
-                        category="SYSTEM",
+                    self._build_health_alert(
+                        now,
                         title="⚠️ 分时基线不足 3 日（5 日回填异常）",
                         summary=(
-                            f"{baseline_insufficient_item['detail']}。"
+                            f"{baseline_insufficient_item.detail}。"
                             "基线缺失可能导致盘中量比失效，请检查腾讯 5 日分时接口或手动重启回填。"
                         ),
                         metrics={"degraded_code": "baseline_insufficient"},
@@ -199,8 +201,16 @@ class SentinelService:
         self.backfill_status: str = "idle"
         self._health_monitor = CoreHealthMonitor()
 
-    def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
-        """汇总全部非致命降级状态供 /api/live、SSE 与 /api/health 常驻展示（不触发飞书推送）"""
+    def _quote_degraded_status(self, enabled_codes: list[str]) -> tuple[bool, list[str]]:
+        if not self.detector.latest_quotes:
+            return False, []
+        is_sina = self.detector.is_sina_fallback
+        returned_codes = {q.code for q in self.detector.latest_quotes}
+        missing_codes = [c for c in enabled_codes if c not in returned_codes]
+        return is_sina, missing_codes
+
+    def _collect_degraded_items(self, now: datetime | None = None) -> list[DegradedItem]:
+        """汇总全部非致命降级状态模型供内部告警判定与 API/SSE 序列化"""
         now = now or now_cn()
         now_ts = now.timestamp()
         today_str = now.strftime("%Y-%m-%d")
@@ -257,33 +267,31 @@ class SentinelService:
                 )
 
         # 3. quote_degraded: 主行情降级新浪，或本轮返回标的数量少于启用池
-        if has_quotes:
-            is_sina = self.detector.is_sina_fallback
-            returned_codes = {q.code for q in self.detector.latest_quotes}
-            missing_codes = [c for c in enabled_codes if c not in returned_codes]
-            if is_sina or missing_codes:
-                detail_parts: list[str] = []
-                if is_sina:
-                    detail_parts.append("腾讯主行情暂不可用，已自动降级至新浪行情兜底（内外盘因子暂弃权）")
-                if missing_codes:
-                    missing_str = "、".join(missing_codes[:5]) + (" 等" if len(missing_codes) > 5 else "")
-                    detail_parts.append(
-                        f"本轮返回 {len(returned_codes)}/{len(enabled_codes)} 只启用标的，缺失：{missing_str}"
-                    )
-                if is_sina and missing_codes:
-                    q_label = f"新浪兜底·缺{len(missing_codes)}只"
-                elif is_sina:
-                    q_label = "行情降级新浪"
-                else:
-                    q_label = f"行情缺{len(missing_codes)}只"
-                items.append(
-                    DegradedItem(
-                        code="quote_degraded",
-                        severity="warning",
-                        label=q_label,
-                        detail="；".join(detail_parts),
-                    )
+        is_sina, missing_codes = self._quote_degraded_status(enabled_codes)
+        if is_sina or missing_codes:
+            returned_cnt = len(enabled_codes) - len(missing_codes)
+            detail_parts: list[str] = []
+            if is_sina:
+                detail_parts.append("腾讯主行情暂不可用，已自动降级至新浪行情兜底（内外盘因子暂弃权）")
+            if missing_codes:
+                missing_str = "、".join(missing_codes[:5]) + (" 等" if len(missing_codes) > 5 else "")
+                detail_parts.append(
+                    f"本轮返回 {returned_cnt}/{len(enabled_codes)} 只启用标的，缺失：{missing_str}"
                 )
+            if is_sina and missing_codes:
+                q_label = f"新浪兜底·缺{len(missing_codes)}只"
+            elif is_sina:
+                q_label = "行情降级新浪"
+            else:
+                q_label = f"行情缺{len(missing_codes)}只"
+            items.append(
+                DegradedItem(
+                    code="quote_degraded",
+                    severity="warning",
+                    label=q_label,
+                    detail="；".join(detail_parts),
+                )
+            )
 
         # 4. shares_attention: 仍存在缺收盘价份额记录 / 深市快照日期校验丢弃 / 深市披露滞后于沪市
         share_reasons: list[str] = []
@@ -295,7 +303,7 @@ class SentinelService:
             share_reasons.append(
                 f"{len(missing_price_map)} 只标的存在历史份额缺少收盘价（最早 {earliest_missing}），可点击同步份额触发自愈"
             )
-        szse_dropped = str((self.last_share_sync or {}).get("szse_dropped_reason") or "").strip()
+        szse_dropped = format_szse_dropped_detail(self.last_share_sync)
         if szse_dropped:
             has_hard_share_issue = True
             share_reasons.append(f"最近一次深交所快照因日期校验未通过已丢弃（{szse_dropped}）")
@@ -327,7 +335,11 @@ class SentinelService:
                 )
             )
 
-        return [item.model_dump() for item in items]
+        return items
+
+    def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """序列化降级状态列表供 /api/live、SSE 与 /api/health 展示"""
+        return [item.model_dump() for item in self._collect_degraded_items(now=now)]
 
     def build_live_snapshot(self, now: datetime | None = None) -> dict[str, Any]:
         now = now or now_cn()
@@ -507,14 +519,9 @@ class SentinelService:
             record.push_error = "unconfigured"
         self._persist_and_broadcast_alert(record)
 
-    def _is_quote_degraded_now(self) -> bool:
-        if not self.detector.latest_quotes:
-            return False
-        if self.detector.is_sina_fallback:
-            return True
-        enabled_codes = {w.code for w in self.get_watchlist_models() if w.enabled}
-        returned_codes = {q.code for q in self.detector.latest_quotes}
-        return bool(enabled_codes - returned_codes)
+    def _is_quote_degraded_now(self, enabled_codes: list[str]) -> bool:
+        is_sina, missing_codes = self._quote_degraded_status(enabled_codes)
+        return is_sina or bool(missing_codes)
 
     async def refresh_snapshot_now(
         self, evaluate_alerts: bool = False, now: datetime | None = None
@@ -532,10 +539,11 @@ class SentinelService:
             record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
         )
+        enabled_codes = [w.code for w in wl if w.enabled]
         self._health_monitor.sync_clocks(
             now,
             em_is_live=self.detector.is_eastmoney_live,
-            quote_is_degraded=self._is_quote_degraded_now(),
+            quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
         )
         self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
         return alerts
@@ -577,7 +585,7 @@ class SentinelService:
             # 检查核心监控失明告警（主行情退化满 5m / 基线不足 3 日）与恢复通知；东财与份额不独立弹窗
             muted = self.detector.is_muted(now)
             degraded_by_code = {
-                item["code"]: item for item in self.build_degraded_items(now=now)
+                item.code: item for item in self._collect_degraded_items(now=now)
             }
             health_alerts = self._health_monitor.evaluate_alerts(
                 now,
