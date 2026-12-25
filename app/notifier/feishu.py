@@ -145,11 +145,13 @@ class FeishuNotifier:
             elements.append({"tag": "hr"})
             elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}})
         elif alert.category == "SINGLE" and metrics:
+            raw_flow_5m = metrics.get("flow_delta_5m_wan")
+            flow_5m_md = f"{float(raw_flow_5m):+.0f}万" if raw_flow_5m is not None else "不可用"
             fields = [
                 ("最新价 / 涨跌", f"{metrics.get('price', 0):.3f} ({metrics.get('pct_chg', 0):+.2f}%)"),
                 ("相对基准溢价", f"{metrics.get('rel_premium_pct', 0):+.2f}%"),
                 ("5分钟成交 / 量比", f"{metrics.get('amount_5m_wan', 0):.0f}万 / **{metrics.get('vol_ratio_5m', 0)}x**"),
-                ("5分钟主力净流", f"{metrics.get('flow_delta_5m_wan', 0):+.0f}万"),
+                ("5分钟主力净流", flow_5m_md),
                 ("当日累计成交", f"{metrics.get('total_amount_yi', 0):.2f} 亿"),
                 ("五档托单/压单", f"买{metrics.get('bid5_amount_wan', 0):.0f}万 / 卖{metrics.get('ask5_amount_wan', 0):.0f}万"),
             ]

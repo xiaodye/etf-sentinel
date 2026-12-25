@@ -21,7 +21,21 @@ def build_close_report_card(
     warn_cnt = sum(1 for a in alerts if a["level"] == "WARN")
 
     total_turnover_yi = round(sum(q.amount for q in quotes) / 1e8, 2)
-    total_main_yi = round(sum(q.main_net_inflow for q in quotes) / 1e8, 2)
+    known_main_quotes = [q for q in quotes if q.main_net_inflow is not None]
+    stale_main_quotes = [q for q in known_main_quotes if q.main_flow_status == "stale"]
+    if not known_main_quotes:
+        main_summary_md = "估算主力净流 **不可用（东财未连通）**"
+    else:
+        total_main_yi = round(
+            sum(float(q.main_net_inflow) for q in known_main_quotes if q.main_net_inflow is not None) / 1e8,
+            2,
+        )
+        if stale_main_quotes:
+            stale_times = [q.main_flow_updated_at for q in stale_main_quotes if q.main_flow_updated_at]
+            cutoff = min(stale_times) if stale_times else "--"
+            main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**（已过期，截至 `{cutoff[:5]}`）"
+        else:
+            main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**"
 
     hs300 = benchmarks.get("HS300", {})
     sse = benchmarks.get("SSE", {})
@@ -33,7 +47,7 @@ def build_close_report_card(
     headline = (
         f"📅 交易日：`{trade_date}`\n"
         f"{idx_line}\n"
-        f"核心池合计成交 **{total_turnover_yi:.2f} 亿元** ｜ 估算主力净流 **{total_main_yi:+.2f} 亿元**\n"
+        f"核心池合计成交 **{total_turnover_yi:.2f} 亿元** ｜ {main_summary_md}\n"
         f"盘中告警：强共振/强信号 **{strong_cnt}** 次 ｜ 单只异动 **{warn_cnt}** 次"
     )
 
@@ -42,11 +56,16 @@ def build_close_report_card(
     lines = ["**核心宽基全天量价一览（按成交额排序）：**"]
     for q in sorted_q:
         amt_yi = q.amount / 1e8
-        main_yi = q.main_net_inflow / 1e8
+        if q.main_net_inflow is None:
+            main_item_md = "主力 **不可用**"
+        elif q.main_flow_status == "stale":
+            main_item_md = f"主力 **{q.main_net_inflow / 1e8:+.2f}亿**(已过期)"
+        else:
+            main_item_md = f"主力 **{q.main_net_inflow / 1e8:+.2f}亿**"
         emoji = "🔴" if q.pct_chg > 0 else ("🟢" if q.pct_chg < 0 else "⚪")
         lines.append(
             f"{emoji} **{q.name}**(`{q.code}`)：{q.pct_chg:+.2f}% ｜ "
-            f"成交 **{amt_yi:.2f}亿** ｜ 主力 **{main_yi:+.2f}亿** ｜ 溢价 {q.rel_premium_pct:+.2f}%"
+            f"成交 **{amt_yi:.2f}亿** ｜ {main_item_md} ｜ 溢价 {q.rel_premium_pct:+.2f}%"
         )
 
     sections = ["\n".join(lines)]

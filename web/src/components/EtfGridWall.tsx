@@ -9,7 +9,9 @@ import type {
   RealtimeQuote,
 } from "../types/api";
 import {
+  STALE_FLOW_BADGE_CLASS,
   ashareTextClass,
+  describeQuoteMainFlow,
   fmtSigned,
   formatAlertBadge,
   getSignalVisualStyle,
@@ -216,7 +218,7 @@ export function EtfGridWall({
         <div className={`grid gap-4 ${gridColsClass}`}>
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
-            const mainYi = (q.main_net_inflow || 0) / 1e8;
+            const mf = describeQuoteMainFlow(q, 1, "");
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
@@ -349,12 +351,17 @@ export function EtfGridWall({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="text-muted">全天 / 主力</div>
+                  <div title={mf.title || undefined}>
+                    <div className="flex items-center gap-1 text-muted">
+                      <span>全天 / 主力</span>
+                      {mf.staleLabel && (
+                        <span className={STALE_FLOW_BADGE_CLASS}>({mf.staleLabel})</span>
+                      )}
+                    </div>
                     <div className="mt-1 font-mono font-medium text-foreground">
                       {amtYi.toFixed(1)}亿 /{" "}
-                      <span className={ashareTextClass(mainYi)}>
-                        {fmtSigned(mainYi, 1)}
+                      <span className={mf.colorCls}>
+                        {mf.text}
                       </span>
                     </div>
                   </div>
@@ -406,7 +413,7 @@ export function EtfGridWall({
                 ) : (
                   filteredQuotes.map((q) => {
                     const amtYi = (q.amount || 0) / 1e8;
-                    const mainYi = (q.main_net_inflow || 0) / 1e8;
+                    const mf = describeQuoteMainFlow(q, 2, "");
                     return (
                       <tr
                         key={q.code}
@@ -453,9 +460,15 @@ export function EtfGridWall({
                           {amtYi.toFixed(2)}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-mono font-medium ${ashareTextClass(mainYi)}`}
+                          className={`px-3 py-2.5 text-right font-mono font-medium ${mf.colorCls}`}
+                          title={mf.title || undefined}
                         >
-                          {fmtSigned(mainYi, 2)}
+                          <span>{mf.text}</span>
+                          {mf.staleLabel && (
+                            <span className={`ml-1 ${STALE_FLOW_BADGE_CLASS}`}>
+                              ({mf.staleLabel})
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           <span className="text-[#dc2626] dark:text-[#e5484d]">

@@ -19,6 +19,9 @@ export interface BenchmarkQuote {
   amount?: number;
 }
 
+export type MainFlowStatus = "live" | "stale" | "unavailable";
+export type PrimaryQuoteSource = "tencent" | "sina";
+
 export interface GroupSummary {
   group: string;
   benchmark_name: string;
@@ -27,7 +30,9 @@ export interface GroupSummary {
   active_warn: number;
   active_strong: number;
   total_amount_yi: number;
-  total_main_yi: number;
+  total_main_yi: number | null;
+  main_flow_status?: MainFlowStatus;
+  main_flow_updated_at?: string;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
@@ -44,24 +49,27 @@ export interface RealtimeQuote {
   pct_chg: number;
   volume: number;
   amount: number;
-  main_net_inflow: number;
-  super_large_inflow: number;
-  large_inflow: number;
-  main_ratio_pct: number;
-  outer_vol: number;
-  inner_vol: number;
+  main_net_inflow: number | null;
+  super_large_inflow: number | null;
+  large_inflow: number | null;
+  main_ratio_pct: number | null;
+  outer_vol: number | null;
+  inner_vol: number | null;
   bid5_amount_wan: number;
   ask5_amount_wan: number;
   benchmark_pct: number;
   rel_premium_pct: number;
+  quote_source?: PrimaryQuoteSource;
+  main_flow_status?: MainFlowStatus;
+  main_flow_updated_at?: string;
   source: string;
   timestamp: string;
   amount_1m_wan: number;
   amount_5m_wan: number;
   vol_ratio_1m: number;
   vol_ratio_5m: number;
-  flow_delta_5m_wan: number;
-  outer_inner_delta_5m: number;
+  flow_delta_5m_wan: number | null;
+  outer_inner_delta_5m: number | null;
   signal_level: "NORMAL" | "WARN" | "STRONG";
   signal_direction: "BUY" | "SELL" | "NEUTRAL";
 }
