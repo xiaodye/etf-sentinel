@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { Button, Chip, Dropdown, Tooltip } from "@heroui/react";
+import { useEffect, useRef, useState } from "react";
+import { Button, Chip, Dropdown, Popover, Tooltip } from "@heroui/react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Bell,
   BellOff,
@@ -16,7 +17,7 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import type { BenchmarkQuote, HealthResponse, LiveResponse } from "../types/api";
+import type { BenchmarkQuote, DegradedItem, HealthResponse, LiveResponse } from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import type { SseConnectionState } from "../lib/sse";
 import { useTheme, type ThemeMode } from "../lib/theme";
@@ -61,9 +62,17 @@ export function TopNavbar({
   const { themeMode, isDark, setThemeMode } = useTheme();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [mounted, setMounted] = useState(false);
+  const [degradedOpen, setDegradedOpen] = useState(false);
+  const degradedPinnedRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setMounted(true);
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
   }, []);
 
   const marketStatus = live?.market_status || health?.market_status || "连接中...";
@@ -72,8 +81,36 @@ export function TopNavbar({
   const backfillStatus = live?.backfill_status || health?.backfill_status || "";
   const feishuConfigured = Boolean(live?.feishu_configured ?? health?.feishu_configured);
   const muted = Boolean(live?.muted ?? health?.muted);
+  const degradedItems: DegradedItem[] = live?.degraded_items ?? health?.degraded_items ?? [];
   const benchmarks: Record<string, BenchmarkQuote> = live?.benchmarks || {};
   const isTrading = marketStatus.includes("交易中") || marketStatus.includes("竞价");
+
+  useEffect(() => {
+    if (degradedItems.length === 0) {
+      degradedPinnedRef.current = false;
+      setDegradedOpen(false);
+    }
+  }, [degradedItems.length]);
+
+  const cancelDegradedClose = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const handleDegradedMouseEnter = () => {
+    cancelDegradedClose();
+    setDegradedOpen(true);
+  };
+
+  const handleDegradedMouseLeave = () => {
+    if (degradedPinnedRef.current) return;
+    cancelDegradedClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      setDegradedOpen(false);
+    }, 180);
+  };
 
   const benchEntries = BENCH_ORDER.map((key) => ({ key, data: benchmarks[key] })).filter(
     (entry): entry is { key: (typeof BENCH_ORDER)[number]; data: BenchmarkQuote } =>
@@ -173,6 +210,97 @@ export function TopNavbar({
 
         {/* Right Controls */}
         <div className="flex items-center gap-2">
+          {degradedItems.length > 0 && (
+            <Popover
+              isOpen={degradedOpen}
+              onOpenChange={(open) => {
+                cancelDegradedClose();
+                if (!open) degradedPinnedRef.current = false;
+                setDegradedOpen(open);
+              }}
+            >
+              <Popover.Trigger
+                onMouseEnter={handleDegradedMouseEnter}
+                onMouseLeave={handleDegradedMouseLeave}
+              >
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={`系统降级提示：当前 ${degradedItems.length} 项`}
+                  className="h-8 gap-1.5 rounded-lg border-[#d97706]/40 bg-[#d97706]/10 px-2.5 text-xs font-medium text-[#b45309] hover:bg-[#d97706]/15 dark:border-[#e5a93c]/40 dark:bg-[#e5a93c]/12 dark:text-[#e5a93c] dark:hover:bg-[#e5a93c]/20"
+                  onPress={() => {
+                    cancelDegradedClose();
+                    const next = !degradedPinnedRef.current;
+                    degradedPinnedRef.current = next;
+                    setDegradedOpen(next);
+                  }}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 stroke-[1.75]" />
+                  <span>
+                    {degradedItems.length === 1
+                      ? degradedItems[0].label
+                      : `降级 ${degradedItems.length} 项`}
+                  </span>
+                  {degradedItems.length > 1 && (
+                    <span className="hidden 2xl:inline font-normal opacity-85">
+                      · {degradedItems[0].label}
+                    </span>
+                  )}
+                </Button>
+              </Popover.Trigger>
+              <Popover.Content
+                placement="bottom end"
+                onMouseEnter={handleDegradedMouseEnter}
+                onMouseLeave={handleDegradedMouseLeave}
+                className="w-80 sm:w-96 rounded-xl border border-border bg-surface p-0 shadow-lg"
+              >
+                <Popover.Dialog className="p-0 outline-none">
+                  <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-[#d97706] dark:text-[#e5a93c]" />
+                      <Popover.Heading className="text-sm font-semibold text-foreground">
+                        系统降级诊断 ({degradedItems.length})
+                      </Popover.Heading>
+                    </div>
+                    <span className="font-mono text-[11px] text-muted">仅看板常驻提示</span>
+                  </div>
+                  <div className="max-h-80 divide-y divide-border overflow-y-auto">
+                    {degradedItems.map((item) => {
+                      const isWarn = item.severity === "warning";
+                      return (
+                        <div key={item.code} className="space-y-1 px-4 py-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  isWarn
+                                    ? "bg-[#d97706] dark:bg-[#e5a93c]"
+                                    : "bg-sky-500 dark:bg-sky-400"
+                                }`}
+                              />
+                              <span className="text-xs font-semibold text-foreground">
+                                {item.label}
+                              </span>
+                            </div>
+                            <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                              {item.code}
+                            </span>
+                          </div>
+                          <p className="pl-3.5 text-xs leading-relaxed text-muted">
+                            {item.detail}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="border-t border-border bg-surface-secondary/40 px-4 py-2 text-[11px] text-muted">
+                    非致命降级不打扰飞书；仅东财主力流在交易时段连续不可用满 30 分钟时推送每日一次健康提醒。
+                  </div>
+                </Popover.Dialog>
+              </Popover.Content>
+            </Popover>
+          )}
+
           {backfillStatus && (
             <Chip
               size="sm"

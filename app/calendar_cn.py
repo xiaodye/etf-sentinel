@@ -188,3 +188,19 @@ def recent_trading_minute_labels(dt: datetime, minutes: int) -> list[str]:
     end_idx = _ACTIVE_MINUTE_INDEX.get(endpoint, len(ACTIVE_TRADING_MINUTE_LABELS) - 1)
     start_idx = max(0, end_idx - minutes + 1)
     return list(ACTIVE_TRADING_MINUTE_LABELS[start_idx : end_idx + 1])
+
+
+def trading_elapsed_seconds(start: datetime, end: datetime) -> float:
+    """计算同一交易日内从 start 到 end 经过的有效交易时长（秒），自动扣除 11:30–13:00 午休"""
+    if end <= start:
+        return 0.0
+    total = (end - start).total_seconds()
+    if start.date() != end.date():
+        return max(0.0, total)
+    lunch_start = start.replace(hour=11, minute=30, second=0, microsecond=0)
+    lunch_end = start.replace(hour=13, minute=0, second=0, microsecond=0)
+    overlap_start = max(start, lunch_start)
+    overlap_end = min(end, lunch_end)
+    if overlap_end > overlap_start:
+        total -= (overlap_end - overlap_start).total_seconds()
+    return max(0.0, total)

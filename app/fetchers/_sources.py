@@ -59,19 +59,34 @@ def record_eastmoney_success() -> None:
 
 
 def record_eastmoney_failure(
-    duration_sec: float = EM_COOLDOWN_SEC, *, immediate: bool = False
+    duration_sec: float = EM_COOLDOWN_SEC,
+    *,
+    immediate: bool = False,
+    now_ts: float | None = None,
 ) -> None:
     global _em_consecutive_failures, _em_cooldown_until, _em_probe_in_flight
+    now_val = time.time() if now_ts is None else now_ts
     was_probing = _em_probe_in_flight or _em_cooldown_until > 0.0
     _em_probe_in_flight = False
     _em_consecutive_failures += 1
     if immediate or was_probing or _em_consecutive_failures >= EM_FAILURE_THRESHOLD:
-        _em_cooldown_until = time.time() + duration_sec
+        _em_cooldown_until = now_val + duration_sec
         logger.warning(
             "Eastmoney failed %d times consecutively, cooling down for %.0fs",
             _em_consecutive_failures,
             duration_sec,
         )
+
+
+def get_eastmoney_health_state(now_ts: float | None = None) -> dict[str, Any]:
+    now_val = time.time() if now_ts is None else now_ts
+    remaining = max(0.0, _em_cooldown_until - now_val)
+    return {
+        "in_cooldown": remaining > 0.0,
+        "cooldown_remaining_sec": round(remaining, 1),
+        "consecutive_failures": _em_consecutive_failures,
+        "probe_in_flight": _em_probe_in_flight,
+    }
 
 
 reset_eastmoney_cooldown = record_eastmoney_success

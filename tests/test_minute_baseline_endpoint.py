@@ -243,8 +243,11 @@ async def test_intraday_minute_endpoint_labels_and_tail_flushing_via_poll_once(t
     assert close_bars["15:00"]["amount"] == pytest.approx(760_000_000.0 - 214_000_000.0)
     assert close_bars["15:00"]["close_price"] == pytest.approx(4.050)
 
-    # Tail polls (11:30:05 & 15:00:05) must NOT trigger continuous-trading alerts
-    assert db.get_alerts(trade_date="2026-12-25") == []
+    # Tail polls (11:30:05 & 15:00:05) must NOT trigger continuous-trading WARN/STRONG alerts
+    trading_alerts = [
+        a for a in db.get_alerts(trade_date="2026-12-25") if a["level"] in ("WARN", "STRONG")
+    ]
+    assert trading_alerts == []
     await svc.stop()
 
 

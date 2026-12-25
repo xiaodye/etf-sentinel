@@ -88,17 +88,19 @@ async def favicon_ico() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
+    now = now_cn()
     return {
         "status": "ok",
-        "now": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-        "market_status": market_status_label(),
+        "now": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "market_status": market_status_label(now),
         "source": service.detector.latest_source,
         "last_poll_at": service.detector.last_poll_at,
         "consecutive_errors": service.detector.consecutive_errors,
         "feishu_configured": service.notifier.is_configured(),
         "backfill_status": service.backfill_status,
-        "muted": service.detector.is_muted(),
+        "muted": service.detector.is_muted(now),
         "mute_state": db.get_config("mute_state", {}),
+        "degraded_items": service.build_degraded_items(now=now),
     }
 
 
@@ -264,6 +266,8 @@ async def trigger_share_sync(backfill_days: int = 5) -> dict[str, Any]:
         client=service.get_http_client(),
     )
     service.last_share_sync = res
+    if service.detector.latest_quotes:
+        service.broadcaster.publish("snapshot", service.build_live_snapshot())
     return {"ok": True, **res}
 
 

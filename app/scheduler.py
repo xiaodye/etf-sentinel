@@ -16,15 +16,17 @@ from app.calendar_cn import (
     is_trading_time,
     market_status_label,
     now_cn,
+    trading_elapsed_seconds,
 )
 from app.config import BENCHMARK_INDICES, settings
 from app.db import Database
 from app.engine.detector import AnomalyDetector
 from app.engine.reports import build_close_report_card, build_preopen_share_report_card
+from app.fetchers._sources import EM_COOLDOWN_SEC, get_eastmoney_health_state
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.realtime import fetch_realtime_quotes
 from app.fetchers.shares import sync_official_shares
-from app.models import AlertRecord, WatchlistItem
+from app.models import AlertRecord, DegradedItem, WatchlistItem
 from app.notifier.feishu import FeishuNotifier
 from app.sse import SSEBroadcaster
 
@@ -51,8 +53,145 @@ class SentinelService:
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
+        # 交易时段东财主力流连续不可用追踪（用于 30 分钟克制健康告警与恢复通知）
+        self._em_tracking_date: str = ""
+        self.em_down_since: datetime | None = None
+        self._em_degraded_alert_date: str = ""
+        self._em_recovery_pending: bool = False
 
-    def build_live_snapshot(self) -> dict[str, Any]:
+    def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """汇总全部非致命降级状态供 /api/live、SSE 与 /api/health 常驻展示（不触发飞书推送）"""
+        now = now or now_cn()
+        now_ts = now.timestamp()
+        today_str = now.strftime("%Y-%m-%d")
+        items: list[DegradedItem] = []
+
+        enabled_wl = [w for w in self.get_watchlist_models() if w.enabled]
+        enabled_codes = [w.code for w in enabled_wl]
+
+        # 1. eastmoney_unavailable: 东财主力流熔断冷却或当前不可用
+        em_state = get_eastmoney_health_state(now_ts)
+        has_quotes = bool(self.detector.latest_quotes)
+        em_missing_in_live = has_quotes and ("eastmoney" not in self.detector.latest_source)
+        if em_state["in_cooldown"] or em_missing_in_live or self.em_down_since is not None:
+            parts: list[str] = []
+            if em_state["in_cooldown"]:
+                rem_min = max(1, int(round(float(em_state["cooldown_remaining_sec"]) / 60.0)))
+                parts.append(f"东财主力流已熔断冷却，剩余约 {rem_min} 分钟后自动探测")
+            else:
+                parts.append("东财主力流当前不可用，主力因子暂弃权")
+            if self.em_down_since is not None:
+                down_min = int(round(trading_elapsed_seconds(self.em_down_since, now) / 60.0))
+                if down_min > 0:
+                    parts.append(f"交易时段已连续不可用 {down_min} 分钟")
+            parts.append("量价与基准指数仍由腾讯主源正常驱动")
+            items.append(
+                DegradedItem(
+                    code="eastmoney_unavailable",
+                    severity="warning",
+                    label="主力流熔断中" if em_state["in_cooldown"] else "主力流不可用",
+                    detail="；".join(parts),
+                )
+            )
+
+        # 2. baseline_insufficient: 启用标的中有分时基线交易日数 < 3 天
+        if enabled_codes:
+            days_map = self.db.get_minute_baseline_days_by_codes(enabled_codes, exclude_date=today_str)
+            insufficient = [(c, days_map.get(c, 0)) for c in enabled_codes if days_map.get(c, 0) < 3]
+            if insufficient:
+                min_days = min(d for _, d in insufficient)
+                preview = "、".join(c for c, _ in insufficient[:4]) + (
+                    " 等" if len(insufficient) > 4 else ""
+                )
+                items.append(
+                    DegradedItem(
+                        code="baseline_insufficient",
+                        severity="warning",
+                        label=f"基线不足({len(insufficient)}只)",
+                        detail=(
+                            f"{len(insufficient)}/{len(enabled_codes)} 只启用标的分时基线不足 3 个交易日"
+                            f"（最少 {min_days} 日：{preview}），待 5 日分时回填完成"
+                        ),
+                    )
+                )
+
+        # 3. quote_degraded: 主行情降级新浪，或本轮返回标的数量少于启用池
+        if has_quotes:
+            is_sina = any(q.quote_source == "sina" for q in self.detector.latest_quotes) or (
+                self.detector.latest_source.startswith("sina")
+            )
+            returned_codes = {q.code for q in self.detector.latest_quotes}
+            missing_codes = [c for c in enabled_codes if c not in returned_codes]
+            if is_sina or missing_codes:
+                detail_parts: list[str] = []
+                if is_sina:
+                    detail_parts.append("腾讯主行情暂不可用，已自动降级至新浪行情兜底（内外盘因子暂弃权）")
+                if missing_codes:
+                    missing_str = "、".join(missing_codes[:5]) + (" 等" if len(missing_codes) > 5 else "")
+                    detail_parts.append(
+                        f"本轮返回 {len(returned_codes)}/{len(enabled_codes)} 只启用标的，缺失：{missing_str}"
+                    )
+                if is_sina and missing_codes:
+                    q_label = f"新浪兜底·缺{len(missing_codes)}只"
+                elif is_sina:
+                    q_label = "行情降级新浪"
+                else:
+                    q_label = f"行情缺{len(missing_codes)}只"
+                items.append(
+                    DegradedItem(
+                        code="quote_degraded",
+                        severity="warning",
+                        label=q_label,
+                        detail="；".join(detail_parts),
+                    )
+                )
+
+        # 4. shares_attention: 仍存在缺收盘价份额记录 / 深市快照日期校验丢弃 / 深市披露滞后于沪市
+        share_reasons: list[str] = []
+        has_hard_share_issue = False
+        missing_price_map = self.db.get_missing_price_share_dates()
+        if missing_price_map:
+            has_hard_share_issue = True
+            earliest_missing = min(missing_price_map.values())
+            share_reasons.append(
+                f"{len(missing_price_map)} 只标的存在历史份额缺少收盘价（最早 {earliest_missing}），可点击同步份额触发自愈"
+            )
+        szse_dropped = str((self.last_share_sync or {}).get("szse_dropped_reason") or "").strip()
+        if szse_dropped:
+            has_hard_share_issue = True
+            share_reasons.append(f"最近一次深交所快照因日期校验未通过已丢弃（{szse_dropped}）")
+        has_sh = any(w.exchange == "SH" for w in enabled_wl)
+        has_sz = any(w.exchange == "SZ" for w in enabled_wl)
+        if has_sh and has_sz:
+            sse_latest = self.db.get_latest_share_date("SH")
+            szse_latest = self.db.get_latest_share_date("SZ")
+            if sse_latest and (szse_latest is None or szse_latest < sse_latest):
+                if szse_latest is None:
+                    share_reasons.append(f"深交所暂无官方份额记录（上交所已披露至 {sse_latest}）")
+                else:
+                    share_reasons.append(f"深交所官方份额滞后（深市 {szse_latest} < 沪市 {sse_latest}）")
+        if share_reasons:
+            if len(share_reasons) > 1:
+                s_label = "份额需关注"
+            elif missing_price_map:
+                s_label = "份额待补价"
+            elif szse_dropped:
+                s_label = "深市份额异常"
+            else:
+                s_label = "深市份额滞后"
+            items.append(
+                DegradedItem(
+                    code="shares_attention",
+                    severity="warning" if has_hard_share_issue else "info",
+                    label=s_label,
+                    detail="；".join(share_reasons),
+                )
+            )
+
+        return [item.model_dump() for item in items]
+
+    def build_live_snapshot(self, now: datetime | None = None) -> dict[str, Any]:
+        now = now or now_cn()
         quotes = [q.model_dump() for q in self.detector.latest_quotes]
         groups: dict[str, dict[str, Any]] = {}
         group_flow_meta: dict[str, dict[str, Any]] = {}
@@ -117,14 +256,15 @@ class SentinelService:
                     entry["direction_bias"] = "SELL"
 
         return {
-            "now": now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-            "market_status": market_status_label(),
+            "now": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "market_status": market_status_label(now),
             "source": self.detector.latest_source,
             "last_poll_at": self.detector.last_poll_at,
-            "muted": self.detector.is_muted(),
+            "muted": self.detector.is_muted(now),
             "mute_state": self.db.get_config("mute_state", {}),
             "feishu_configured": self.notifier.is_configured(),
             "backfill_status": self.backfill_status,
+            "degraded_items": self.build_degraded_items(now=now),
             "benchmarks": self.detector.latest_benchmarks,
             "groups": list(groups.values()),
             "quotes": quotes,
@@ -206,19 +346,91 @@ class SentinelService:
             )
             self.detector.invalidate_baselines()
             self.backfill_status = "done"
+            if self.detector.latest_quotes:
+                self.broadcaster.publish("snapshot", self.build_live_snapshot())
             logger.info("Startup backfill completed: %s", self.last_share_sync)
         except Exception as e:
             self.backfill_status = f"error: {e}"
             logger.exception("Startup backfill failed")
 
+    def _sync_em_outage_clock(self, now: datetime) -> None:
+        """在交易时段内更新东财主力流连续不可用起始时间；跨日自动复位"""
+        trade_date = now.strftime("%Y-%m-%d")
+        if trade_date != self._em_tracking_date:
+            self._em_tracking_date = trade_date
+            self.em_down_since = None
+            self._em_recovery_pending = False
+        if not is_trading_time(now):
+            return
+        if "eastmoney" in self.detector.latest_source:
+            self.em_down_since = None
+        elif self.em_down_since is None:
+            self.em_down_since = now
+
+    async def _dispatch_health_alert(self, record: AlertRecord, muted: bool) -> None:
+        if muted:
+            record.pushed = False
+            record.push_error = "muted"
+        elif self.notifier.is_configured():
+            ok, err = await self.notifier.send_alert(record)
+            record.pushed, record.push_error = ok, err
+        else:
+            record.pushed = False
+            record.push_error = "unconfigured"
+        self._persist_and_broadcast_alert(record)
+
+    async def _evaluate_em_health_alerts(self, now: datetime, muted: bool) -> None:
+        """交易时段内东财连续不可用满 30 分钟每日至多推送一次 HEALTH 告警；恢复时推送恢复通知"""
+        trade_date = now.strftime("%Y-%m-%d")
+        em_is_live = "eastmoney" in self.detector.latest_source
+        if em_is_live:
+            if self._em_recovery_pending:
+                self._em_recovery_pending = False
+                rec = AlertRecord(
+                    ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    trade_date=trade_date,
+                    level="HEALTH",
+                    direction="NEUTRAL",
+                    category="SYSTEM",
+                    title="✅ 东财主力资金流已恢复正常",
+                    summary="东方财富主力资金流探测恢复成功，主力/超大单/大单因子已重新参与盘中方向评估。",
+                    metrics={"degraded_code": "eastmoney_unavailable", "recovered": True},
+                )
+                await self._dispatch_health_alert(rec, muted)
+            return
+
+        if self.em_down_since is None or self._em_degraded_alert_date == trade_date:
+            return
+
+        down_sec = trading_elapsed_seconds(self.em_down_since, now)
+        if down_sec >= EM_COOLDOWN_SEC:
+            self._em_degraded_alert_date = trade_date
+            self._em_recovery_pending = True
+            down_min = int(round(down_sec / 60.0))
+            rec = AlertRecord(
+                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                trade_date=trade_date,
+                level="HEALTH",
+                direction="NEUTRAL",
+                category="SYSTEM",
+                title="⚠️ 东财主力资金流已连续不可用 30 分钟",
+                summary=(
+                    f"东方财富主力资金流接口在交易时段已连续不可用 {down_min} 分钟并处于长熔断冷却。"
+                    "核心量价、5 日分时基线与官方份额主链路仍由腾讯数据源正常驱动，"
+                    "主力流因子暂不参与方向投票，系统每 30 分钟自动探测恢复。"
+                ),
+                metrics={"degraded_code": "eastmoney_unavailable", "down_minutes": down_min},
+            )
+            await self._dispatch_health_alert(rec, muted)
+
     async def refresh_snapshot_now(
         self, evaluate_alerts: bool = False, now: datetime | None = None
     ) -> list[AlertRecord]:
+        now = now or now_cn()
         wl = self.get_watchlist_models()
         quotes, benchmarks, source = await fetch_realtime_quotes(
-            wl, client=self.get_http_client()
+            wl, client=self.get_http_client(), now_ts=now.timestamp()
         )
-        now = now or now_cn()
         alerts = self.detector.process_quotes(
             quotes,
             benchmarks,
@@ -227,7 +439,8 @@ class SentinelService:
             record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
         )
-        self.broadcaster.publish("snapshot", self.build_live_snapshot())
+        self._sync_em_outage_clock(now)
+        self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
         return alerts
 
     def _persist_and_broadcast_alert(self, record: AlertRecord) -> None:
@@ -264,9 +477,12 @@ class SentinelService:
 
             self.detector.consecutive_errors = 0
 
+            # 检查东财主力流 30 分钟连续不可用健康告警与恢复通知
+            muted = self.detector.is_muted(now)
+            await self._evaluate_em_health_alerts(now, muted)
+
             # 处理新产生的盘中异动告警
             thresholds = self.db.get_thresholds()
-            muted = self.detector.is_muted(now)
             for al in alerts:
                 should_push = (
                     (al.level == "STRONG" and thresholds.get("enable_strong_push", True))
