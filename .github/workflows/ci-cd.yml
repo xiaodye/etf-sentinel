@@ -1,0 +1,124 @@
+name: CI / CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  backend:
+    name: Backend Tests (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Run pytest
+        run: uv run pytest -q
+
+  frontend:
+    name: Frontend Build & Typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build SPA & run tsc
+        run: npm run build
+
+  deploy:
+    name: Deploy to Mac Mini (Tailscale)
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-mac-mini
+      cancel-in-progress: false
+    steps:
+      - name: Validate deployment secrets
+        env:
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          MAC_MINI_HOST: ${{ secrets.MAC_MINI_HOST }}
+          MAC_MINI_USER: ${{ secrets.MAC_MINI_USER }}
+          MAC_MINI_SSH_KEY: ${{ secrets.MAC_MINI_SSH_KEY }}
+        run: |
+          missing=()
+          for var in TS_OAUTH_CLIENT_ID TS_OAUTH_SECRET MAC_MINI_HOST MAC_MINI_USER MAC_MINI_SSH_KEY; do
+            if [ -z "${!var}" ]; then
+              missing+=("$var")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required deployment secrets: ${missing[*]}"
+            echo "Please configure them under Settings -> Secrets and variables -> Actions (see docs/03-CI-CD自动部署配置指南.md)."
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          version: latest
+
+      - name: Configure SSH deploy key
+        env:
+          MAC_MINI_HOST: ${{ secrets.MAC_MINI_HOST }}
+          MAC_MINI_SSH_KEY: ${{ secrets.MAC_MINI_SSH_KEY }}
+          MAC_MINI_SSH_KNOWN_HOSTS: ${{ secrets.MAC_MINI_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$MAC_MINI_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$MAC_MINI_SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$MAC_MINI_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -T 10 -t ed25519 "$MAC_MINI_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Pull latest main and rebuild container on Mac Mini
+        env:
+          MAC_MINI_HOST: ${{ secrets.MAC_MINI_HOST }}
+          MAC_MINI_USER: ${{ secrets.MAC_MINI_USER }}
+          MAC_MINI_DEPLOY_DIR: ${{ secrets.MAC_MINI_DEPLOY_DIR || '/Users/lansen/Desktop/code/etf-sentinel' }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "${MAC_MINI_USER}@${MAC_MINI_HOST}" \
+            "export PATH=/usr/local/bin:/opt/homebrew/bin:\$PATH; cd '${MAC_MINI_DEPLOY_DIR}' && git fetch origin main && git checkout main && git pull --ff-only origin main && bash scripts/deploy-mac-mini.sh '${EXPECTED_SHA}'"
