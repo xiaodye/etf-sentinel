@@ -33,13 +33,13 @@ def is_trading_day(d: date | None = None) -> bool:
 
 
 def is_trading_time(dt: datetime | None = None) -> bool:
-    """判断当前是否处于 A 股连续竞价/集合竞价盯盘窗口（09:25~11:31, 12:59~15:02）"""
+    """判断当前是否处于 A 股连续竞价/集合竞价盯盘窗口（09:25~11:31:59, 12:59~15:02）"""
     if dt is None:
         dt = now_cn()
     if not is_trading_day(dt.date()):
         return False
     t = dt.time()
-    morning = time(9, 25) <= t <= time(11, 31)
+    morning = time(9, 25) <= t <= time(11, 31, 59)
     afternoon = time(12, 59) <= t <= time(15, 2)
     return morning or afternoon
 
@@ -112,3 +112,79 @@ def latest_closed_trading_day(dt: datetime | None = None) -> str:
     if is_trading_day(dt.date()) and dt.time() >= time(15, 0):
         return dt.date().strftime("%Y-%m-%d")
     return previous_trading_day(dt.date())
+
+
+def _build_active_trading_minute_labels() -> tuple[str, ...]:
+    labels: list[str] = ["09:30"]
+    for offset in range(1, 121):
+        hh = 9 + (30 + offset) // 60
+        mm = (30 + offset) % 60
+        labels.append(f"{hh:02d}:{mm:02d}")
+    for offset in range(1, 121):
+        hh = 13 + offset // 60
+        mm = offset % 60
+        labels.append(f"{hh:02d}:{mm:02d}")
+    return tuple(labels)
+
+
+ACTIVE_TRADING_MINUTE_LABELS: tuple[str, ...] = _build_active_trading_minute_labels()
+_ACTIVE_MINUTE_INDEX: dict[str, int] = {
+    label: idx for idx, label in enumerate(ACTIVE_TRADING_MINUTE_LABELS)
+}
+
+
+def _ceil_minute_hhmm(dt: datetime) -> str:
+    if dt.second > 0 or dt.microsecond > 0:
+        ceiled = dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return ceiled.strftime("%H:%M")
+    return dt.strftime("%H:%M")
+
+
+def classify_intraday_minute_slot(dt: datetime) -> tuple[str | None, bool]:
+    """
+    将盘中采样时刻映射为与腾讯分时一致的「分钟终点」标签，并返回是否处于收尾立即封口窗口。
+    - 09:25:00~09:30:00 -> ("09:30", False)（早盘集合竞价）
+    - 09:30:01~11:30:00 -> ("09:31".."11:30", False)
+    - 11:30:01~11:31:59 -> ("11:30", True)（午盘收尾立即封口落库）
+    - 12:59:00~13:00:00 -> ("13:00", False)
+    - 13:00:01~15:00:00 -> ("13:01".."15:00", False)
+    - 15:00:01~15:02:00 -> ("15:00", True)（收盘集合竞价结算后立即封口落库）
+    """
+    t = dt.time()
+    if time(9, 25) <= t <= time(9, 30):
+        return ("09:30", False)
+    if time(9, 30) < t <= time(11, 30):
+        return (_ceil_minute_hhmm(dt), False)
+    if time(11, 30) < t <= time(11, 31, 59):
+        return ("11:30", True)
+    if time(12, 59) <= t <= time(13, 0):
+        return ("13:00", False)
+    if time(13, 0) < t <= time(15, 0):
+        return (_ceil_minute_hhmm(dt), False)
+    if time(15, 0) < t <= time(15, 2):
+        return ("15:00", True)
+    return (None, False)
+
+
+def minute_endpoint_for_baseline(dt: datetime) -> str:
+    """将任意时刻映射为用于基线回溯的有效活跃交易分钟终点标签（09:30..11:30, 13:01..15:00）"""
+    t = dt.time()
+    if t <= time(9, 30):
+        return "09:30"
+    if t <= time(11, 30):
+        return _ceil_minute_hhmm(dt)
+    if t <= time(13, 0):
+        return "11:30"
+    if t <= time(15, 0):
+        return _ceil_minute_hhmm(dt)
+    return "15:00"
+
+
+def recent_trading_minute_labels(dt: datetime, minutes: int) -> list[str]:
+    """从 dt 所属当前分钟终点标签出发，向前回溯最多 minutes 个有效交易分钟标签（跳过午休）"""
+    if minutes <= 0:
+        return []
+    endpoint = minute_endpoint_for_baseline(dt)
+    end_idx = _ACTIVE_MINUTE_INDEX.get(endpoint, len(ACTIVE_TRADING_MINUTE_LABELS) - 1)
+    start_idx = max(0, end_idx - minutes + 1)
+    return list(ACTIVE_TRADING_MINUTE_LABELS[start_idx : end_idx + 1])

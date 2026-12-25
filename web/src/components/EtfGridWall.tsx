@@ -12,6 +12,7 @@ import {
   STALE_FLOW_BADGE_CLASS,
   ashareTextClass,
   describeQuoteMainFlow,
+  describeVolRatio5m,
   fmtSigned,
   formatAlertBadge,
   getSignalVisualStyle,
@@ -219,6 +220,7 @@ export function EtfGridWall({
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
             const mf = describeQuoteMainFlow(q, 1, "");
+            const vr = describeVolRatio5m(q);
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
 
@@ -333,21 +335,11 @@ export function EtfGridWall({
                 </Card.Content>
 
                 <Card.Footer className="grid grid-cols-3 gap-2 border-t border-border bg-surface-secondary/50 px-4 py-2.5 text-xs tabular-nums">
-                  <div>
+                  <div title={vr.title || undefined}>
                     <div className="text-muted">5m 量比 / 成交</div>
                     <div className="mt-1 font-mono font-medium text-foreground">
-                      <span
-                        className={
-                          q.vol_ratio_5m >= 3
-                            ? "text-[#dc2626] dark:text-[#e5484d]"
-                            : q.vol_ratio_5m >= 2
-                              ? "text-[#d97706] dark:text-[#e5a93c]"
-                              : ""
-                        }
-                      >
-                        {q.vol_ratio_5m.toFixed(2)}x
-                      </span>{" "}
-                      / {q.amount_5m_wan.toFixed(0)}万
+                      <span className={vr.colorCls}>{vr.text}</span> /{" "}
+                      {q.amount_5m_wan.toFixed(0)}万
                     </div>
                   </div>
 
@@ -414,6 +406,7 @@ export function EtfGridWall({
                   filteredQuotes.map((q) => {
                     const amtYi = (q.amount || 0) / 1e8;
                     const mf = describeQuoteMainFlow(q, 2, "");
+                    const vr = describeVolRatio5m(q);
                     return (
                       <tr
                         key={q.code}
@@ -446,15 +439,10 @@ export function EtfGridWall({
                           {q.amount_5m_wan.toFixed(0)}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-mono font-medium ${
-                            q.vol_ratio_5m >= 3
-                              ? "text-[#dc2626] dark:text-[#e5484d]"
-                              : q.vol_ratio_5m >= 2
-                                ? "text-[#d97706] dark:text-[#e5a93c]"
-                                : ""
-                          }`}
+                          className={`px-3 py-2.5 text-right font-mono font-medium ${vr.colorCls}`}
+                          title={vr.title || undefined}
                         >
-                          {q.vol_ratio_5m.toFixed(2)}x
+                          {vr.text}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           {amtYi.toFixed(2)}

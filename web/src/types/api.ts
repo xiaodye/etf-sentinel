@@ -68,6 +68,7 @@ export interface RealtimeQuote {
   amount_5m_wan: number;
   vol_ratio_1m: number;
   vol_ratio_5m: number;
+  baseline_days_count?: number;
   flow_delta_5m_wan: number | null;
   outer_inner_delta_5m: number | null;
   signal_level: "NORMAL" | "WARN" | "STRONG";

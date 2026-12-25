@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.calendar_cn import now_cn
+from app.calendar_cn import (
+    classify_intraday_minute_slot,
+    minute_endpoint_for_baseline,
+    now_cn,
+    recent_trading_minute_labels,
+)
 from app.db import Database
 from app.models import AlertRecord, RealtimeQuote
 
@@ -45,6 +50,38 @@ class CachedMainFlow:
 
 
 @dataclass
+class MinuteBaseline:
+    avg_amounts: dict[str, float]
+    days_count: int
+
+
+@dataclass
+class MinuteBarAccumulator:
+    hhmm: str
+    open: float
+    high: float
+    low: float
+    close: float
+    start_amount: float
+    start_volume: float
+    last_amount: float
+    last_volume: float
+    flushed: bool = False
+    flushed_amount: float = 0.0
+
+    @property
+    def bar_amount(self) -> float:
+        return max(0.0, self.last_amount - self.start_amount)
+
+    @property
+    def bar_volume(self) -> float:
+        return max(0.0, self.last_volume - self.start_volume)
+
+    def has_unflushed_data(self) -> bool:
+        return (not self.flushed) or self.last_amount > self.flushed_amount
+
+
+@dataclass
 class ActiveTrigger:
     ts: datetime
     code: str
@@ -72,10 +109,10 @@ class AnomalyDetector:
         self._current_date: str = ""
         # code -> deque[TickSample] (保留近 10 分钟快照)
         self._ticks: dict[str, deque[TickSample]] = {}
-        # code -> {hhmm: avg_amount_yuan}
-        self._baselines: dict[str, dict[str, float]] = {}
-        # code -> {"hhmm": str, "open": ..., "high": ..., "low": ..., "close": ..., "start_amount": ..., "start_volume": ...}
-        self._minute_acc: dict[str, dict[str, Any]] = {}
+        # code -> MinuteBaseline (历史同时段均值 + 可用基线天数)
+        self._baselines: dict[str, MinuteBaseline] = {}
+        # code -> 当日盘中分钟累加器
+        self._minute_acc: dict[str, MinuteBarAccumulator] = {}
         # 近期触发池（用于共振窗口聚合）
         self._recent_triggers: dict[str, ActiveTrigger] = {}
         # 冷却时间戳 key -> datetime
@@ -100,15 +137,22 @@ class AnomalyDetector:
             self._cooldowns.clear()
             self._last_valid_main_flow.clear()
 
-    def _get_baseline_map(self, code: str, trade_date: str, lookback_days: int) -> dict[str, float]:
-        if code not in self._baselines:
-            self._baselines[code] = self.db.get_minute_baseline_map(
+    def _get_baseline_info(
+        self, code: str, trade_date: str, lookback_days: int
+    ) -> MinuteBaseline:
+        cached = self._baselines.get(code)
+        if cached is None:
+            bmap, days_count = self.db.get_minute_baseline_with_days(
                 code, exclude_date=trade_date, lookback_days=lookback_days
             )
-        return self._baselines[code]
+            cached = MinuteBaseline(avg_amounts=bmap, days_count=days_count)
+            self._baselines[code] = cached
+        return cached
 
-    def invalidate_baselines(self) -> None:
+    def invalidate_baselines(self, *, clear_minute_acc: bool = False) -> None:
         self._baselines.clear()
+        if clear_minute_acc:
+            self._minute_acc.clear()
 
     def is_muted(self, now: datetime | None = None) -> bool:
         now = now or now_cn()
@@ -124,60 +168,90 @@ class AnomalyDetector:
         except ValueError:
             return False
 
-    def _update_minute_bar(self, q: RealtimeQuote, trade_date: str, hhmm: str) -> None:
-        """实时聚合 1 分钟 K 线，切分钟时写入 SQLite，保证 10 日基线持续沉淀"""
-        acc = self._minute_acc.get(q.code)
-        if acc is None:
-            self._minute_acc[q.code] = {
-                "hhmm": hhmm,
-                "open": q.price,
-                "high": q.price,
-                "low": q.price,
-                "close": q.price,
-                "start_amount": q.amount,
-                "start_volume": q.volume,
-                "last_amount": q.amount,
-                "last_volume": q.volume,
-            }
+    def _flush_minute_acc(
+        self, code: str, trade_date: str, acc: MinuteBarAccumulator, *, mark_flushed_even_if_zero: bool = False
+    ) -> None:
+        bar_amt = acc.bar_amount
+        if bar_amt > 0:
+            self.db.upsert_minute_bars(
+                [
+                    (
+                        code,
+                        trade_date,
+                        acc.hhmm,
+                        acc.open,
+                        acc.close,
+                        acc.high,
+                        acc.low,
+                        acc.bar_volume,
+                        bar_amt,
+                    )
+                ]
+            )
+            acc.flushed = True
+            acc.flushed_amount = acc.last_amount
+        elif mark_flushed_even_if_zero:
+            acc.flushed = True
+            acc.flushed_amount = acc.last_amount
+
+    def _open_minute_acc(
+        self, q: RealtimeQuote, slot_hhmm: str, start_amount: float, start_volume: float
+    ) -> MinuteBarAccumulator:
+        acc = MinuteBarAccumulator(
+            hhmm=slot_hhmm,
+            open=q.price,
+            high=q.price,
+            low=q.price,
+            close=q.price,
+            start_amount=start_amount,
+            start_volume=start_volume,
+            last_amount=q.amount,
+            last_volume=q.volume,
+            flushed=False,
+            flushed_amount=start_amount,
+        )
+        self._minute_acc[q.code] = acc
+        return acc
+
+    def _update_minute_bar(self, q: RealtimeQuote, trade_date: str, now: datetime) -> None:
+        """按与腾讯一致的「分钟终点」口径实时聚合 1 分钟 K 线，并在 11:30/15:00 收尾轮询立即封口落库"""
+        slot_hhmm, is_tail_flush = classify_intraday_minute_slot(now)
+        if slot_hhmm is None:
             return
 
-        if acc["hhmm"] != hhmm:
-            # 落盘上一分钟
-            bar_amt = max(0.0, acc["last_amount"] - acc["start_amount"])
-            bar_vol = max(0.0, acc["last_volume"] - acc["start_volume"])
-            if bar_amt > 0:
-                self.db.upsert_minute_bars(
-                    [
-                        (
-                            q.code,
-                            trade_date,
-                            acc["hhmm"],
-                            acc["open"],
-                            acc["close"],
-                            acc["high"],
-                            acc["low"],
-                            bar_vol,
-                            bar_amt,
-                        )
-                    ]
-                )
-            self._minute_acc[q.code] = {
-                "hhmm": hhmm,
-                "open": q.price,
-                "high": q.price,
-                "low": q.price,
-                "close": q.price,
-                "start_amount": acc["last_amount"],
-                "start_volume": acc["last_volume"],
-                "last_amount": q.amount,
-                "last_volume": q.volume,
-            }
+        acc = self._minute_acc.get(q.code)
+        if acc is None:
+            # 早盘 09:30 集合竞价累计成交额从 0 起算，避免丢弃开盘竞价首棒
+            start_amt = 0.0 if slot_hhmm == "09:30" else q.amount
+            start_vol = 0.0 if slot_hhmm == "09:30" else q.volume
+            acc = self._open_minute_acc(q, slot_hhmm, start_amt, start_vol)
+        elif acc.hhmm != slot_hhmm:
+            if acc.has_unflushed_data():
+                self._flush_minute_acc(q.code, trade_date, acc)
+            acc = self._open_minute_acc(q, slot_hhmm, acc.last_amount, acc.last_volume)
         else:
-            acc["high"] = max(acc["high"], q.price)
-            acc["low"] = min(acc["low"], q.price) if acc["low"] > 0 else q.price
-            acc["close"] = q.price
-            acc["last_amount"] = q.amount
-            acc["last_volume"] = q.volume
+            acc.high = max(acc.high, q.price)
+            acc.low = min(acc.low, q.price) if acc.low > 0 else q.price
+            acc.close = q.price
+            acc.last_amount = q.amount
+            acc.last_volume = q.volume
+
+        if is_tail_flush and acc.has_unflushed_data():
+            self._flush_minute_acc(q.code, trade_date, acc, mark_flushed_even_if_zero=True)
+
+    def get_live_minute_bar(self, code: str, trade_date: str) -> dict[str, Any] | None:
+        """返回当日尚未封口落库的当前分钟实时累加棒（已封口或跨日返回 None，不覆盖官方回填数据）"""
+        if trade_date != self._current_date:
+            return None
+        acc = self._minute_acc.get(code)
+        if acc is None or acc.flushed or acc.close <= 0:
+            return None
+        return {
+            "hhmm": acc.hhmm,
+            "close_price": acc.close,
+            "volume": acc.bar_volume,
+            "amount": acc.bar_amount,
+        }
 
     def _window_delta(
         self, samples: deque[TickSample], now: datetime, seconds: int
@@ -270,14 +344,21 @@ class AnomalyDetector:
     def _estimate_baseline_window(
         baseline_map: dict[str, float], now: datetime, minutes: int
     ) -> float:
-        """汇总近 N 分钟对应历史同时段（HH:MM）的平均成交额（元）"""
-        if not baseline_map:
+        """按「分钟终点」口径向前回溯近 N 个有效交易分钟，汇总历史同时段平均成交额（元）"""
+        if not baseline_map or minutes <= 0:
             return 0.0
-        fallback_avg = sum(baseline_map.values()) / max(1, len(baseline_map))
-        total = 0.0
-        for i in range(minutes):
-            hhmm = (now - timedelta(minutes=i)).strftime("%H:%M")
-            total += baseline_map.get(hhmm, fallback_avg)
+        labels = recent_trading_minute_labels(now, minutes)
+        if not labels:
+            return 0.0
+        non_zero_vals = [v for v in baseline_map.values() if v > 0]
+        fallback_avg = (
+            sum(non_zero_vals) / len(non_zero_vals)
+            if non_zero_vals
+            else sum(baseline_map.values()) / max(1, len(baseline_map))
+        )
+        total = sum(baseline_map.get(hhmm, fallback_avg) for hhmm in labels)
+        if len(labels) < minutes:
+            total = total * (minutes / len(labels))
         return total
 
     @staticmethod
@@ -365,7 +446,7 @@ class AnomalyDetector:
         """
         now = now or now_cn()
         trade_date = now.strftime("%Y-%m-%d")
-        hhmm = now.strftime("%H:%M")
+        hhmm = minute_endpoint_for_baseline(now)
         self._reset_if_new_day(trade_date)
 
         thresholds = self.db.get_thresholds()
@@ -406,7 +487,7 @@ class AnomalyDetector:
             raw_live_main = q.main_net_inflow if q.main_flow_status != "stale" else None
 
             if record_minute_bars and has_valid_quote:
-                self._update_minute_bar(q, trade_date, hhmm)
+                self._update_minute_bar(q, trade_date, now)
 
             dq = self._ticks.setdefault(q.code, deque(maxlen=300))
             if has_valid_quote:
@@ -429,9 +510,10 @@ class AnomalyDetector:
                 d1m = WindowDelta()
                 d5m = WindowDelta()
 
-            bmap = self._get_baseline_map(q.code, trade_date, lookback_days)
-            base_1m = self._estimate_baseline_window(bmap, now, 1)
-            base_5m = self._estimate_baseline_window(bmap, now, 5)
+            baseline = self._get_baseline_info(q.code, trade_date, lookback_days)
+            q.baseline_days_count = baseline.days_count
+            base_1m = self._estimate_baseline_window(baseline.avg_amounts, now, 1)
+            base_5m = self._estimate_baseline_window(baseline.avg_amounts, now, 5)
 
             # 若窗口采样尚不满 60s/300s，按实际经过时间折算基线避免冷启动失真
             eff_base_1m = base_1m * min(1.0, d1m.elapsed_sec / 60.0) if d1m.elapsed_sec >= 20 else 0.0
