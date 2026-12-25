@@ -227,6 +227,11 @@ async def test_intraday_minute_endpoint_labels_and_tail_flushing_via_poll_once(t
     # 11:30 captured turnover from end of 09:32 (27M) through 11:30:05 settled quote (208M)
     assert midday_bars["11:30"]["amount"] == pytest.approx(208_000_000.0 - 27_000_000.0)
 
+    # 11:31:30 late midday tail window (11:30:01..11:31:59) is also accepted by poll_once
+    late_midday = (datetime(2026, 12, 25, 11, 31, 30, tzinfo=SH_TZ), 4.022, 520000, 208_000_000.0)
+    current_tick[0] = late_midday
+    await svc.poll_once(now=late_midday[0])
+
     # Run afternoon ticks through 15:00:05 closing auction tail
     for tick in ticks[7:]:
         current_tick[0] = tick
@@ -240,6 +245,60 @@ async def test_intraday_minute_endpoint_labels_and_tail_flushing_via_poll_once(t
 
     # Tail polls (11:30:05 & 15:00:05) must NOT trigger continuous-trading alerts
     assert db.get_alerts(trade_date="2026-12-25") == []
+    await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_close_backfill_clears_unflushed_1500_acc_so_intraday_api_serves_official_bar(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: Even if 15:00 tail poll was missed, 15:10 close backfill clears stale acc so /api/intraday serves official Tencent 15:00 bar."""
+    from fastapi.testclient import TestClient
+
+    import app.main as main_module
+    from app.models import RealtimeQuote
+
+    dates_5d = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"]
+    tx_5d_payload = _build_tencent_5day_payload("sh510300", dates_5d, base_amt_per_min=10_000_000.0)
+    tx_day_kline = {
+        "code": 0,
+        "data": {"sh000300": {"day": [["2026-12-25", "4000.0", "4010.0", "4020.0", "3990.0", "100000"]]}},
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "app/day/query" in str(request.url):
+            return httpx.Response(200, content=json.dumps(tx_5d_payload).encode("utf-8"))
+        if "qt.gtimg.cn" in request.url.host:
+            return _make_tx_qt_response(4.005, 100000, 400_500_000.0, "20261225150000")
+        if "fqkline/get" in str(request.url):
+            return httpx.Response(200, content=json.dumps(tx_day_kline).encode("utf-8"))
+        return httpx.Response(503)
+
+    test_db = Database(tmp_path / "unflushed_close.db")
+    test_db.set_config("watchlist", [ETF_300.model_dump()])
+    svc = SentinelService(test_db, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(main_module, "db", test_db)
+    monkeypatch.setattr(main_module, "service", svc)
+
+    # Simulate an un-flushed 14:59:50 tick (bar_amt == 0 in 15:00 accumulator) with missed 15:00:01..15:02 tail
+    svc.detector.process_quotes(
+        [RealtimeQuote(code="510300", name="300ETF", exchange="SH", index_group="HS300", price=4.001, amount=400_000_000.0)],
+        {},
+        "tencent",
+        now=datetime(2026, 12, 25, 14, 59, 50, tzinfo=SH_TZ),
+        record_minute_bars=True,
+        evaluate_alerts=False,
+    )
+
+    # 15:10 close job runs official 5-day backfill (15:00 bar = 30M = 3000.0 wan)
+    await svc.job_close_report(force=True)
+
+    client = TestClient(main_module.app)
+    resp = client.get("/api/intraday/510300?trade_date=2026-12-25")
+    assert resp.status_code == 200
+    bars = resp.json()["bars"]
+    assert bars[-1]["hhmm"] == "15:00"
+    assert bars[-1]["amount_wan"] == pytest.approx(3000.0)
     await svc.stop()
 
 

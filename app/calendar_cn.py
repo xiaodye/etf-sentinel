@@ -33,13 +33,13 @@ def is_trading_day(d: date | None = None) -> bool:
 
 
 def is_trading_time(dt: datetime | None = None) -> bool:
-    """判断当前是否处于 A 股连续竞价/集合竞价盯盘窗口（09:25~11:31, 12:59~15:02）"""
+    """判断当前是否处于 A 股连续竞价/集合竞价盯盘窗口（09:25~11:31:59, 12:59~15:02）"""
     if dt is None:
         dt = now_cn()
     if not is_trading_day(dt.date()):
         return False
     t = dt.time()
-    morning = time(9, 25) <= t <= time(11, 31)
+    morning = time(9, 25) <= t <= time(11, 31, 59)
     afternoon = time(12, 59) <= t <= time(15, 2)
     return morning or afternoon
 

@@ -319,11 +319,11 @@ class SentinelService:
 
         wl = self.get_watchlist_models()
         await self.refresh_snapshot_now(evaluate_alerts=False)
-        # 顺手补齐当日完整 1 分钟线和基准日线，并刷新检测器基线缓存
+        # 顺手补齐当日完整 1 分钟线和基准日线，并刷新检测器基线缓存与清理盘中自录残留累加器
         try:
             client = self.get_http_client()
             await backfill_minute_baselines(self.db, wl, client=client)
-            self.detector.invalidate_baselines()
+            self.detector.invalidate_baselines(clear_minute_acc=True)
             await sync_benchmark_klines(self.db, limit=15, client=client)
         except Exception as e:
             logger.warning("Close minute/benchmark sync error: %s", e)
