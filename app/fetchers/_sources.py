@@ -18,6 +18,7 @@ EM_HEADERS = {
 
 TENCENT_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_MKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
+TENCENT_5DAY_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/day/query"
 TENCENT_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
 TENCENT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",

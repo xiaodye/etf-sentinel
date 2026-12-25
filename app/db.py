@@ -192,10 +192,10 @@ class Database:
             )
             return len(rows)
 
-    def get_minute_baseline_map(
+    def get_minute_baseline_with_days(
         self, code: str, exclude_date: str, lookback_days: int = 10
-    ) -> dict[str, float]:
-        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）"""
+    ) -> tuple[dict[str, float], int]:
+        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）及实际可用历史交易日天数"""
         with self.connect() as conn:
             dates = [
                 r["trade_date"]
@@ -210,7 +210,7 @@ class Database:
                 ).fetchall()
             ]
             if not dates:
-                return {}
+                return {}, 0
             placeholders = ",".join("?" for _ in dates)
             rows = conn.execute(
                 f"""
@@ -221,7 +221,14 @@ class Database:
                 """,
                 [code, *dates],
             ).fetchall()
-            return {r["hhmm"]: float(r["avg_amt"] or 0.0) for r in rows}
+            return {r["hhmm"]: float(r["avg_amt"] or 0.0) for r in rows}, len(dates)
+
+    def get_minute_baseline_map(
+        self, code: str, exclude_date: str, lookback_days: int = 10
+    ) -> dict[str, float]:
+        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）"""
+        bmap, _ = self.get_minute_baseline_with_days(code, exclude_date, lookback_days)
+        return bmap
 
     def get_intraday_bars(self, code: str, trade_date: str) -> list[dict[str, Any]]:
         with self.connect() as conn:

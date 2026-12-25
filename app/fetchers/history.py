@@ -10,6 +10,7 @@ from app.db import Database
 from app.fetchers._sources import (
     EM_HEADERS,
     EM_KLINE_URL,
+    TENCENT_5DAY_MINUTE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
     TENCENT_MINUTE_URL,
@@ -30,21 +31,13 @@ logger = logging.getLogger(__name__)
 EM_TRENDS_URL = "https://push2.eastmoney.com/api/qt/stock/trends2/get"
 
 
-async def _fetch_tencent_minute_bars(
-    client: httpx.AsyncClient, item: WatchlistItem
+def _parse_tencent_day_minute_lines(
+    code: str, raw_date: str, lines: list[object]
 ) -> list[MinuteBarRow]:
-    """腾讯当日 1 分钟分时备源（东财 trends2 断连时自动接管）"""
-    mc = item.market_code
-    resp = await client.get(
-        TENCENT_MINUTE_URL, params={"code": mc}, headers=TENCENT_HEADERS, timeout=10.0
-    )
-    resp.raise_for_status()
-    node = (((resp.json().get("data") or {}).get(mc)) or {}).get("data") or {}
-    raw_date = str(node.get("date") or "")
+    """解析腾讯单日累计分时序列，逐分钟一阶差分，保留 09:30~15:00 共 242 根分钟线"""
     if len(raw_date) != 8 or not raw_date.isdigit():
         return []
     trade_date = f"{raw_date[0:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
-    lines = node.get("data") or []
     rows: list[MinuteBarRow] = []
     prev_vol_lots = 0.0
     prev_amt_yuan = 0.0
@@ -53,7 +46,7 @@ async def _fetch_tencent_minute_bars(
         if len(parts) < 4:
             continue
         hhmm_raw = parts[0]
-        if len(hhmm_raw) != 4 or hhmm_raw > "1500":
+        if len(hhmm_raw) != 4 or not hhmm_raw.isdigit() or hhmm_raw > "1500":
             continue
         hhmm = f"{hhmm_raw[0:2]}:{hhmm_raw[2:4]}"
         price = float(parts[1])
@@ -65,7 +58,7 @@ async def _fetch_tencent_minute_bars(
         prev_amt_yuan = cum_amt_yuan
         rows.append(
             MinuteBarRow(
-                code=item.code,
+                code=code,
                 trade_date=trade_date,
                 hhmm=hhmm,
                 open=price,
@@ -79,10 +72,64 @@ async def _fetch_tencent_minute_bars(
     return rows
 
 
+async def _fetch_tencent_5day_minute_bars(
+    client: httpx.AsyncClient, item: WatchlistItem, ndays: int = 5
+) -> list[MinuteBarRow]:
+    """腾讯 5 日 1 分钟分时主源（ifzq day/query，每交易日 242 根终点分钟线）"""
+    mc = item.market_code
+    resp = await client.get(
+        TENCENT_5DAY_MINUTE_URL, params={"code": mc}, headers=TENCENT_HEADERS, timeout=10.0
+    )
+    resp.raise_for_status()
+    day_nodes = (((resp.json().get("data") or {}).get(mc)) or {}).get("data") or []
+    if not isinstance(day_nodes, list):
+        return []
+    valid_nodes = [
+        node
+        for node in day_nodes
+        if isinstance(node, dict)
+        and len(str(node.get("date") or "")) == 8
+        and str(node.get("date") or "").isdigit()
+    ]
+    valid_nodes.sort(key=lambda n: str(n.get("date")))
+    if ndays > 0:
+        valid_nodes = valid_nodes[-ndays:]
+    rows: list[MinuteBarRow] = []
+    for node in valid_nodes:
+        rows.extend(
+            _parse_tencent_day_minute_lines(
+                item.code, str(node.get("date") or ""), node.get("data") or []
+            )
+        )
+    return rows
+
+
+async def _fetch_tencent_minute_bars(
+    client: httpx.AsyncClient, item: WatchlistItem
+) -> list[MinuteBarRow]:
+    """腾讯当日 1 分钟分时兜底备源"""
+    mc = item.market_code
+    resp = await client.get(
+        TENCENT_MINUTE_URL, params={"code": mc}, headers=TENCENT_HEADERS, timeout=10.0
+    )
+    resp.raise_for_status()
+    node = (((resp.json().get("data") or {}).get(mc)) or {}).get("data") or {}
+    return _parse_tencent_day_minute_lines(
+        item.code, str(node.get("date") or ""), node.get("data") or []
+    )
+
+
 async def fetch_5day_minute_bars(
     client: httpx.AsyncClient, item: WatchlistItem, ndays: int = 5
 ) -> list[MinuteBarRow]:
-    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线，受东财统一 30 分钟熔断保护"""
+    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线：腾讯 5 日为主源，东财 trends2 与腾讯当日为备源"""
+    try:
+        tx_rows = await _fetch_tencent_5day_minute_bars(client, item, ndays=ndays)
+        if tx_rows:
+            return tx_rows
+    except Exception as e:
+        logger.warning("Tencent 5-day minute query failed for %s: %s, trying fallback", item.code, e)
+
     if try_acquire_eastmoney():
         params = {
             "secid": item.em_secid,
@@ -104,6 +151,8 @@ async def fetch_5day_minute_bars(
                 if len(dt_part) != 2:
                     continue
                 trade_date, hhmm = dt_part[0], dt_part[1][:5]
+                if hhmm > "15:00":
+                    continue
                 rows.append(
                     MinuteBarRow(
                         code=item.code,
@@ -124,7 +173,7 @@ async def fetch_5day_minute_bars(
         except Exception as e:
             record_eastmoney_failure()
             logger.warning(
-                "Eastmoney trends2 failed for %s, falling back to Tencent minute: %s", item.code, e
+                "Eastmoney trends2 failed for %s, falling back to Tencent 1-day minute: %s", item.code, e
             )
 
     return await _fetch_tencent_minute_bars(client, item)

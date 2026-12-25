@@ -141,19 +141,10 @@ def _build_intraday_series(code: str, trade_date: str | None = None) -> dict[str
         code, exclude_date=td, lookback_days=int(thresholds.get("baseline_days", 10))
     )
 
-    # 若正在盘中且存在尚未切分钟落盘的当前分钟增量，实时合并到尾部
-    today_str = now_cn().strftime("%Y-%m-%d")
-    acc = service.detector._minute_acc.get(code)
-    if td == today_str and acc and acc.get("close", 0) > 0:
-        live_hhmm = acc["hhmm"]
-        live_amt = max(0.0, float(acc.get("last_amount", 0.0)) - float(acc.get("start_amount", 0.0)))
-        live_vol = max(0.0, float(acc.get("last_volume", 0.0)) - float(acc.get("start_volume", 0.0)))
-        live_row = {
-            "hhmm": live_hhmm,
-            "close_price": float(acc["close"]),
-            "volume": live_vol,
-            "amount": live_amt,
-        }
+    # 若正在盘中且存在尚未封口落盘的当前分钟增量，实时合并到尾部
+    live_row = service.detector.get_live_minute_bar(code, td)
+    if live_row is not None:
+        live_hhmm = live_row["hhmm"]
         if bars and bars[-1]["hhmm"] == live_hhmm:
             bars[-1] = {**bars[-1], **live_row}
         elif not bars or live_hhmm > bars[-1]["hhmm"]:

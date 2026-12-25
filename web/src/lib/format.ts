@@ -88,6 +88,40 @@ export function describeQuoteMainFlow(
   );
 }
 
+export interface VolRatioDisplay {
+  text: string;
+  colorCls: string;
+  title: string;
+  isInsufficient: boolean;
+}
+
+/** 统一 5m 量比展示：当可用历史基线不足 3 日且量比为 0 时提示「基线不足(Nd)」而非误导性 0.00x */
+export function describeVolRatio5m(
+  q: Pick<RealtimeQuote, "vol_ratio_5m" | "baseline_days_count">
+): VolRatioDisplay {
+  const ratio = Number(q.vol_ratio_5m || 0);
+  const days = q.baseline_days_count;
+  if (typeof days === "number" && days < 3 && ratio === 0) {
+    return {
+      text: `基线不足(${days}d)`,
+      colorCls: "text-[#d97706] dark:text-[#e5a93c]",
+      title: `当前仅有 ${days} 个交易日历史分时基线（需 ≥ 3 日），量比暂不可用`,
+      isInsufficient: true,
+    };
+  }
+  return {
+    text: `${ratio.toFixed(2)}x`,
+    colorCls:
+      ratio >= 3
+        ? "text-[#dc2626] dark:text-[#e5484d]"
+        : ratio >= 2
+          ? "text-[#d97706] dark:text-[#e5a93c]"
+          : "",
+    title: "",
+    isInsufficient: false,
+  };
+}
+
 export function formatAlertBadge(level: string, dir: string): string {
   if (level === "HEALTH") return "系统健康";
   if (level === "STRONG") {

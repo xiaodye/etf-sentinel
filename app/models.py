@@ -70,6 +70,7 @@ class RealtimeQuote(BaseModel):
     amount_5m_wan: float = 0.0
     vol_ratio_1m: float = 0.0
     vol_ratio_5m: float = 0.0
+    baseline_days_count: int = 0
     flow_delta_5m_wan: float | None = None
     outer_inner_delta_5m: float | None = None
     signal_level: str = "NORMAL"            # NORMAL / WARN / STRONG

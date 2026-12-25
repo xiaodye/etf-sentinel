@@ -9,7 +9,12 @@ import type {
   KlineSeries,
   RealtimeQuote,
 } from "../types/api";
-import { ashareTextClass, describeQuoteMainFlow, fmtSigned } from "../lib/format";
+import {
+  ashareTextClass,
+  describeQuoteMainFlow,
+  describeVolRatio5m,
+  fmtSigned,
+} from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
 
@@ -65,37 +70,44 @@ export function ChartDetailModal({
 
   const amtYi = (quote.amount || 0) / 1e8;
   const mf = describeQuoteMainFlow(quote, 2, " 亿元");
+  const vr = describeVolRatio5m(quote);
 
   const stats = [
     {
       label: "现价 / 涨跌幅",
       val: `${quote.price.toFixed(3)} (${fmtSigned(quote.pct_chg, 2, "%")})`,
       cls: ashareTextClass(quote.pct_chg),
+      title: "",
     },
     {
       label: "相对基准指数溢价",
       val: fmtSigned(quote.rel_premium_pct, 2, "%"),
       cls: ashareTextClass(quote.rel_premium_pct),
+      title: "",
     },
     {
       label: "5m 量比 / 成交",
-      val: `${quote.vol_ratio_5m.toFixed(2)}x / ${quote.amount_5m_wan.toFixed(0)}万`,
-      cls: quote.vol_ratio_5m >= 3 ? "text-[#dc2626] dark:text-[#e5484d]" : "",
+      val: `${vr.text} / ${quote.amount_5m_wan.toFixed(0)}万`,
+      cls: vr.colorCls,
+      title: vr.title,
     },
     {
       label: "全天累计成交",
       val: `${amtYi.toFixed(2)} 亿元`,
       cls: "",
+      title: "",
     },
     {
       label: mf.staleLabel ? `主力净流入 (${mf.staleLabel})` : "主力净流入",
       val: mf.text,
       cls: mf.colorCls,
+      title: mf.title,
     },
     {
       label: "五档委买 / 委卖",
       val: `${quote.bid5_amount_wan.toFixed(0)}万 / ${quote.ask5_amount_wan.toFixed(0)}万`,
       cls: "",
+      title: "",
     },
   ];
 
@@ -139,6 +151,7 @@ export function ChartDetailModal({
               {stats.map((s) => (
                 <div
                   key={s.label}
+                  title={s.title || undefined}
                   className="rounded-lg border border-border bg-surface-secondary/60 px-3 py-2 tabular-nums"
                 >
                   <div className="text-xs text-muted">{s.label}</div>

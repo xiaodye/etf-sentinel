@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -211,18 +211,20 @@ class SentinelService:
             self.backfill_status = f"error: {e}"
             logger.exception("Startup backfill failed")
 
-    async def refresh_snapshot_now(self, evaluate_alerts: bool = False) -> list[AlertRecord]:
+    async def refresh_snapshot_now(
+        self, evaluate_alerts: bool = False, now: datetime | None = None
+    ) -> list[AlertRecord]:
         wl = self.get_watchlist_models()
         quotes, benchmarks, source = await fetch_realtime_quotes(
             wl, client=self.get_http_client()
         )
-        now = now_cn()
+        now = now or now_cn()
         alerts = self.detector.process_quotes(
             quotes,
             benchmarks,
             source,
             now=now,
-            record_minute_bars=is_continuous_trading(now),
+            record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
         )
         self.broadcaster.publish("snapshot", self.build_live_snapshot())
@@ -233,8 +235,8 @@ class SentinelService:
         record.id = alert_id
         self.broadcaster.publish("alert", record.model_dump())
 
-    async def poll_once(self) -> None:
-        now = now_cn()
+    async def poll_once(self, now: datetime | None = None) -> None:
+        now = now or now_cn()
         if not is_trading_time(now):
             return
         if self._poll_running:
@@ -242,7 +244,7 @@ class SentinelService:
         self._poll_running = True
         try:
             in_continuous = is_continuous_trading(now)
-            alerts = await self.refresh_snapshot_now(evaluate_alerts=in_continuous)
+            alerts = await self.refresh_snapshot_now(evaluate_alerts=in_continuous, now=now)
 
             # 数据源恢复通知
             if self.detector.health_alert_sent:
@@ -317,10 +319,11 @@ class SentinelService:
 
         wl = self.get_watchlist_models()
         await self.refresh_snapshot_now(evaluate_alerts=False)
-        # 顺手补齐当日完整 1 分钟线和基准日线
+        # 顺手补齐当日完整 1 分钟线和基准日线，并刷新检测器基线缓存
         try:
             client = self.get_http_client()
             await backfill_minute_baselines(self.db, wl, client=client)
+            self.detector.invalidate_baselines()
             await sync_benchmark_klines(self.db, limit=15, client=client)
         except Exception as e:
             logger.warning("Close minute/benchmark sync error: %s", e)
