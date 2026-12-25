@@ -266,8 +266,7 @@ async def trigger_share_sync(backfill_days: int = 5) -> dict[str, Any]:
         client=service.get_http_client(),
     )
     service.last_share_sync = res
-    if service.detector.latest_quotes:
-        service.broadcaster.publish("snapshot", service.build_live_snapshot())
+    service.publish_live_snapshot()
     return {"ok": True, **res}
 
 

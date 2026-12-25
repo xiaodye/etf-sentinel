@@ -127,6 +127,16 @@ class AnomalyDetector:
         self.consecutive_errors: int = 0
         self.health_alert_sent: bool = False
 
+    @property
+    def is_eastmoney_live(self) -> bool:
+        return "eastmoney" in self.latest_source
+
+    @property
+    def is_sina_fallback(self) -> bool:
+        return any(q.quote_source == "sina" for q in self.latest_quotes) or (
+            self.latest_source.startswith("sina")
+        )
+
     def _reset_if_new_day(self, trade_date: str) -> None:
         if trade_date != self._current_date:
             self._current_date = trade_date

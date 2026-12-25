@@ -78,14 +78,17 @@ def record_eastmoney_failure(
         )
 
 
-def get_eastmoney_health_state(now_ts: float | None = None) -> dict[str, Any]:
+class EastmoneyHealthState(TypedDict):
+    in_cooldown: bool
+    cooldown_remaining_sec: float
+
+
+def get_eastmoney_health_state(now_ts: float | None = None) -> EastmoneyHealthState:
     now_val = time.time() if now_ts is None else now_ts
     remaining = max(0.0, _em_cooldown_until - now_val)
     return {
         "in_cooldown": remaining > 0.0,
         "cooldown_remaining_sec": round(remaining, 1),
-        "consecutive_failures": _em_consecutive_failures,
-        "probe_in_flight": _em_probe_in_flight,
     }
 
 

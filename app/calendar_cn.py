@@ -191,16 +191,23 @@ def recent_trading_minute_labels(dt: datetime, minutes: int) -> list[str]:
 
 
 def trading_elapsed_seconds(start: datetime, end: datetime) -> float:
-    """计算同一交易日内从 start 到 end 经过的有效交易时长（秒），自动扣除 11:30–13:00 午休"""
-    if end <= start:
+    """计算同一交易日内 [start, end] 落在交易时段（09:25–11:30、13:00–15:00）内的有效秒数"""
+    if end <= start or start.date() != end.date():
         return 0.0
-    total = (end - start).total_seconds()
-    if start.date() != end.date():
-        return max(0.0, total)
-    lunch_start = start.replace(hour=11, minute=30, second=0, microsecond=0)
-    lunch_end = start.replace(hour=13, minute=0, second=0, microsecond=0)
-    overlap_start = max(start, lunch_start)
-    overlap_end = min(end, lunch_end)
-    if overlap_end > overlap_start:
-        total -= (overlap_end - overlap_start).total_seconds()
-    return max(0.0, total)
+    sessions = (
+        (
+            start.replace(hour=9, minute=25, second=0, microsecond=0),
+            start.replace(hour=11, minute=30, second=0, microsecond=0),
+        ),
+        (
+            start.replace(hour=13, minute=0, second=0, microsecond=0),
+            start.replace(hour=15, minute=0, second=0, microsecond=0),
+        ),
+    )
+    elapsed = 0.0
+    for s_start, s_end in sessions:
+        ov_start = max(start, s_start)
+        ov_end = min(end, s_end)
+        if ov_end > ov_start:
+            elapsed += (ov_end - ov_start).total_seconds()
+    return elapsed

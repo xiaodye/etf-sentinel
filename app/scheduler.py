@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,6 +34,77 @@ from app.sse import SSEBroadcaster
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class EastmoneyOutageTracker:
+    """交易时段东财主力流连续不可用状态机（按日复位，30 分钟每日一次告警 + 恢复通知）"""
+
+    tracking_date: str = ""
+    down_since: datetime | None = None
+    degraded_alert_date: str = ""
+    recovery_pending: bool = False
+
+    def _reset_if_new_day(self, trade_date: str) -> None:
+        if trade_date != self.tracking_date:
+            self.tracking_date = trade_date
+            self.down_since = None
+            self.recovery_pending = False
+
+    def active_down_since(self, trade_date: str) -> datetime | None:
+        return self.down_since if self.tracking_date == trade_date else None
+
+    def sync_clock(self, now: datetime, *, em_is_live: bool) -> None:
+        self._reset_if_new_day(now.strftime("%Y-%m-%d"))
+        if not is_trading_time(now):
+            return
+        if em_is_live:
+            self.down_since = None
+        elif self.down_since is None:
+            self.down_since = now
+
+    def evaluate_alert(self, now: datetime, *, em_is_live: bool) -> AlertRecord | None:
+        trade_date = now.strftime("%Y-%m-%d")
+        self._reset_if_new_day(trade_date)
+        if em_is_live:
+            if not self.recovery_pending:
+                return None
+            self.recovery_pending = False
+            return AlertRecord(
+                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                trade_date=trade_date,
+                level="HEALTH",
+                direction="NEUTRAL",
+                category="SYSTEM",
+                title="✅ 东财主力资金流已恢复正常",
+                summary="东方财富主力资金流探测恢复成功，主力/超大单/大单因子已重新参与盘中方向评估。",
+                metrics={"degraded_code": "eastmoney_unavailable", "recovered": True},
+            )
+
+        if self.down_since is None or self.degraded_alert_date == trade_date:
+            return None
+
+        down_sec = trading_elapsed_seconds(self.down_since, now)
+        if down_sec < EM_COOLDOWN_SEC:
+            return None
+
+        self.degraded_alert_date = trade_date
+        self.recovery_pending = True
+        down_min = int(round(down_sec / 60.0))
+        return AlertRecord(
+            ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+            trade_date=trade_date,
+            level="HEALTH",
+            direction="NEUTRAL",
+            category="SYSTEM",
+            title="⚠️ 东财主力资金流已连续不可用 30 分钟",
+            summary=(
+                f"东方财富主力资金流接口在交易时段已连续不可用 {down_min} 分钟并处于长熔断冷却。"
+                "核心量价、5 日分时基线与官方份额主链路仍由腾讯数据源正常驱动，"
+                "主力流因子暂不参与方向投票，系统每 30 分钟自动探测恢复。"
+            ),
+            metrics={"degraded_code": "eastmoney_unavailable", "down_minutes": down_min},
+        )
+
+
 class SentinelService:
     """统一编排后台轮询、盘后/盘前定时任务、健康监控与告警推送"""
 
@@ -53,11 +125,7 @@ class SentinelService:
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
-        # 交易时段东财主力流连续不可用追踪（用于 30 分钟克制健康告警与恢复通知）
-        self._em_tracking_date: str = ""
-        self.em_down_since: datetime | None = None
-        self._em_degraded_alert_date: str = ""
-        self._em_recovery_pending: bool = False
+        self._em_outage = EastmoneyOutageTracker()
 
     def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """汇总全部非致命降级状态供 /api/live、SSE 与 /api/health 常驻展示（不触发飞书推送）"""
@@ -72,16 +140,17 @@ class SentinelService:
         # 1. eastmoney_unavailable: 东财主力流熔断冷却或当前不可用
         em_state = get_eastmoney_health_state(now_ts)
         has_quotes = bool(self.detector.latest_quotes)
-        em_missing_in_live = has_quotes and ("eastmoney" not in self.detector.latest_source)
-        if em_state["in_cooldown"] or em_missing_in_live or self.em_down_since is not None:
+        em_missing_in_live = has_quotes and not self.detector.is_eastmoney_live
+        active_down_since = self._em_outage.active_down_since(today_str)
+        if em_state["in_cooldown"] or em_missing_in_live or active_down_since is not None:
             parts: list[str] = []
             if em_state["in_cooldown"]:
-                rem_min = max(1, int(round(float(em_state["cooldown_remaining_sec"]) / 60.0)))
+                rem_min = max(1, int(round(em_state["cooldown_remaining_sec"] / 60.0)))
                 parts.append(f"东财主力流已熔断冷却，剩余约 {rem_min} 分钟后自动探测")
             else:
                 parts.append("东财主力流当前不可用，主力因子暂弃权")
-            if self.em_down_since is not None:
-                down_min = int(round(trading_elapsed_seconds(self.em_down_since, now) / 60.0))
+            if active_down_since is not None:
+                down_min = int(round(trading_elapsed_seconds(active_down_since, now) / 60.0))
                 if down_min > 0:
                     parts.append(f"交易时段已连续不可用 {down_min} 分钟")
             parts.append("量价与基准指数仍由腾讯主源正常驱动")
@@ -117,9 +186,7 @@ class SentinelService:
 
         # 3. quote_degraded: 主行情降级新浪，或本轮返回标的数量少于启用池
         if has_quotes:
-            is_sina = any(q.quote_source == "sina" for q in self.detector.latest_quotes) or (
-                self.detector.latest_source.startswith("sina")
-            )
+            is_sina = self.detector.is_sina_fallback
             returned_codes = {q.code for q in self.detector.latest_quotes}
             missing_codes = [c for c in enabled_codes if c not in returned_codes]
             if is_sina or missing_codes:
@@ -346,26 +413,15 @@ class SentinelService:
             )
             self.detector.invalidate_baselines()
             self.backfill_status = "done"
-            if self.detector.latest_quotes:
-                self.broadcaster.publish("snapshot", self.build_live_snapshot())
+            self.publish_live_snapshot()
             logger.info("Startup backfill completed: %s", self.last_share_sync)
         except Exception as e:
             self.backfill_status = f"error: {e}"
             logger.exception("Startup backfill failed")
 
-    def _sync_em_outage_clock(self, now: datetime) -> None:
-        """在交易时段内更新东财主力流连续不可用起始时间；跨日自动复位"""
-        trade_date = now.strftime("%Y-%m-%d")
-        if trade_date != self._em_tracking_date:
-            self._em_tracking_date = trade_date
-            self.em_down_since = None
-            self._em_recovery_pending = False
-        if not is_trading_time(now):
-            return
-        if "eastmoney" in self.detector.latest_source:
-            self.em_down_since = None
-        elif self.em_down_since is None:
-            self.em_down_since = now
+    def publish_live_snapshot(self, now: datetime | None = None) -> None:
+        if self.detector.latest_quotes:
+            self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
 
     async def _dispatch_health_alert(self, record: AlertRecord, muted: bool) -> None:
         if muted:
@@ -378,50 +434,6 @@ class SentinelService:
             record.pushed = False
             record.push_error = "unconfigured"
         self._persist_and_broadcast_alert(record)
-
-    async def _evaluate_em_health_alerts(self, now: datetime, muted: bool) -> None:
-        """交易时段内东财连续不可用满 30 分钟每日至多推送一次 HEALTH 告警；恢复时推送恢复通知"""
-        trade_date = now.strftime("%Y-%m-%d")
-        em_is_live = "eastmoney" in self.detector.latest_source
-        if em_is_live:
-            if self._em_recovery_pending:
-                self._em_recovery_pending = False
-                rec = AlertRecord(
-                    ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                    trade_date=trade_date,
-                    level="HEALTH",
-                    direction="NEUTRAL",
-                    category="SYSTEM",
-                    title="✅ 东财主力资金流已恢复正常",
-                    summary="东方财富主力资金流探测恢复成功，主力/超大单/大单因子已重新参与盘中方向评估。",
-                    metrics={"degraded_code": "eastmoney_unavailable", "recovered": True},
-                )
-                await self._dispatch_health_alert(rec, muted)
-            return
-
-        if self.em_down_since is None or self._em_degraded_alert_date == trade_date:
-            return
-
-        down_sec = trading_elapsed_seconds(self.em_down_since, now)
-        if down_sec >= EM_COOLDOWN_SEC:
-            self._em_degraded_alert_date = trade_date
-            self._em_recovery_pending = True
-            down_min = int(round(down_sec / 60.0))
-            rec = AlertRecord(
-                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                trade_date=trade_date,
-                level="HEALTH",
-                direction="NEUTRAL",
-                category="SYSTEM",
-                title="⚠️ 东财主力资金流已连续不可用 30 分钟",
-                summary=(
-                    f"东方财富主力资金流接口在交易时段已连续不可用 {down_min} 分钟并处于长熔断冷却。"
-                    "核心量价、5 日分时基线与官方份额主链路仍由腾讯数据源正常驱动，"
-                    "主力流因子暂不参与方向投票，系统每 30 分钟自动探测恢复。"
-                ),
-                metrics={"degraded_code": "eastmoney_unavailable", "down_minutes": down_min},
-            )
-            await self._dispatch_health_alert(rec, muted)
 
     async def refresh_snapshot_now(
         self, evaluate_alerts: bool = False, now: datetime | None = None
@@ -439,7 +451,7 @@ class SentinelService:
             record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
         )
-        self._sync_em_outage_clock(now)
+        self._em_outage.sync_clock(now, em_is_live=self.detector.is_eastmoney_live)
         self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
         return alerts
 
@@ -479,7 +491,11 @@ class SentinelService:
 
             # 检查东财主力流 30 分钟连续不可用健康告警与恢复通知
             muted = self.detector.is_muted(now)
-            await self._evaluate_em_health_alerts(now, muted)
+            em_alert = self._em_outage.evaluate_alert(
+                now, em_is_live=self.detector.is_eastmoney_live
+            )
+            if em_alert is not None:
+                await self._dispatch_health_alert(em_alert, muted)
 
             # 处理新产生的盘中异动告警
             thresholds = self.db.get_thresholds()

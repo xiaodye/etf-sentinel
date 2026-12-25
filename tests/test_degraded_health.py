@@ -350,3 +350,40 @@ async def test_degraded_items_lifecycle_across_live_health_and_sse_without_spuri
     assert feishu_hits == 0
     await svc.stop()
 
+
+@pytest.mark.asyncio
+async def test_eastmoney_outage_duration_clamps_after_close_and_resets_across_days(tmp_path) -> None:
+    """Regression: Outage minutes clamp at 15:00 close and never leak into overnight/weekend health checks."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "eastmoney" in request.url.host:
+            raise httpx.ConnectError("em unreachable")
+        if "qt.gtimg.cn" in request.url.host:
+            return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.0)]))
+        return httpx.Response(404)
+
+    db = Database(tmp_path / "after_hours.db")
+    db.set_config(
+        "watchlist",
+        [{"code": "510300", "name": "300ETF", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.5}],
+    )
+    svc = SentinelService(db, transport=httpx.MockTransport(handler))
+
+    # EM goes down at 14:40:00 (20m before 15:00 close)
+    await svc.poll_once(now=datetime(2026, 12, 25, 14, 40, 0, tzinfo=SH_TZ))
+
+    # At 17:00:00 after market close, reported trading-hours duration must clamp at 20 min (NOT 140 min)
+    items_after_close = {
+        i["code"]: i for i in svc.build_degraded_items(now=datetime(2026, 12, 25, 17, 0, 0, tzinfo=SH_TZ))
+    }
+    assert "eastmoney_unavailable" in items_after_close
+    assert "连续不可用 20 分钟" in items_after_close["eastmoney_unavailable"]["detail"]
+
+    # Next day (Saturday 2026-12-26 10:00): prior day's down_since must NOT leak duration or force stale outage
+    items_next_day = {
+        i["code"]: i for i in svc.build_degraded_items(now=datetime(2026, 12, 26, 10, 0, 0, tzinfo=SH_TZ))
+    }
+    if "eastmoney_unavailable" in items_next_day:
+        assert "连续不可用" not in items_next_day["eastmoney_unavailable"]["detail"]
+    await svc.stop()
+
