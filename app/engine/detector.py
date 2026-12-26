@@ -19,6 +19,7 @@ from app.engine.scoring import (
     action_pattern_label,
     attribution_label,
     classify_microstructure,
+    compute_minute_est_net_flow_yi,
     compute_resonance_confidence,
     pick_dominant_pattern,
     score_national_team_signal,
@@ -83,6 +84,14 @@ class MinuteBarAccumulator:
     start_volume: float
     last_amount: float
     last_volume: float
+    start_outer: float | None = None
+    start_inner: float | None = None
+    last_outer: float | None = None
+    last_inner: float | None = None
+    last_prem: float = 0.0
+    last_pattern: ActionPattern | None = None
+    had_missing_oi: bool = False
+    flow_closed: bool = False
     flushed: bool = False
     flushed_amount: float = 0.0
 
@@ -94,8 +103,39 @@ class MinuteBarAccumulator:
     def bar_volume(self) -> float:
         return max(0.0, self.last_volume - self.start_volume)
 
+    @property
+    def bar_outer(self) -> float:
+        if self.had_missing_oi or self.start_outer is None or self.last_outer is None:
+            return 0.0
+        return max(0.0, self.last_outer - self.start_outer)
+
+    @property
+    def bar_inner(self) -> float:
+        if self.had_missing_oi or self.start_inner is None or self.last_inner is None:
+            return 0.0
+        return max(0.0, self.last_inner - self.start_inner)
+
+    def estimate_flow_yi(self) -> float:
+        if self.had_missing_oi:
+            return 0.0
+        return compute_minute_est_net_flow_yi(
+            self.bar_amount,
+            self.bar_outer,
+            self.bar_inner,
+            self.last_prem,
+            self.last_pattern,
+        )
+
     def has_unflushed_data(self) -> bool:
         return (not self.flushed) or self.last_amount > self.flushed_amount
+
+
+@dataclass
+class IntradayFlowTracker:
+    closed_flow_yi: float = 0.0
+    valid_minutes: int = 0
+    total_minutes: int = 0
+    partial: bool = False
 
 
 @dataclass
@@ -120,6 +160,7 @@ class ActiveTrigger:
     ofi_60s: float | None = None
     action_pattern: ActionPattern | None = None
     confidence_score: int = 0
+    est_intraday_net_flow_yi: float = 0.0
     evidence: list[str] | None = None
 
     @property
@@ -147,6 +188,7 @@ class ActiveTrigger:
             "ofi_60s": self.ofi_60s,
             "action_pattern": self.action_pattern,
             "confidence_score": self.confidence_score,
+            "est_intraday_net_flow_yi": self.est_intraday_net_flow_yi,
         }
 
 
@@ -194,6 +236,8 @@ class AnomalyDetector:
         self._baselines: dict[str, MinuteBaseline] = {}
         # code -> 当日盘中分钟累加器
         self._minute_acc: dict[str, MinuteBarAccumulator] = {}
+        # code -> 当日盘中实时净流估算追踪器
+        self._flow_trackers: dict[str, IntradayFlowTracker] = {}
         # 近期放量触发池（用于 180s 放量共振窗口聚合）
         self._recent_triggers: dict[str, ActiveTrigger] = {}
         # 近期极速触发池（用于 60s 极速共振窗口聚合）
@@ -217,6 +261,12 @@ class AnomalyDetector:
             self.latest_source.startswith("sina")
         )
 
+    @property
+    def est_flow_partial(self) -> bool:
+        return any(t.partial for t in self._flow_trackers.values()) or any(
+            a.had_missing_oi for a in self._minute_acc.values()
+        )
+
     def _reset_if_new_day(self, trade_date: str) -> None:
         if trade_date != self._current_date:
             self._current_date = trade_date
@@ -225,6 +275,7 @@ class AnomalyDetector:
             self._bench_ticks.clear()
             self._baselines.clear()
             self._minute_acc.clear()
+            self._flow_trackers.clear()
             self._recent_triggers.clear()
             self._recent_fast_triggers.clear()
             self._cooldowns.clear()
@@ -289,9 +340,73 @@ class AnomalyDetector:
             acc.flushed = True
             acc.flushed_amount = acc.last_amount
 
+    def _finalize_bar_flow(self, code: str, acc: MinuteBarAccumulator) -> None:
+        if acc.flow_closed:
+            return
+        tracker = self._flow_trackers.setdefault(code, IntradayFlowTracker())
+        tracker.total_minutes += 1
+        if acc.had_missing_oi:
+            tracker.partial = True
+        else:
+            bar_flow = acc.estimate_flow_yi()
+            tracker.closed_flow_yi = round(tracker.closed_flow_yi + bar_flow, 4)
+            if (acc.bar_outer + acc.bar_inner) > 0:
+                tracker.valid_minutes += 1
+        acc.flow_closed = True
+
+    def _current_est_flow_yi(self, code: str) -> float:
+        tracker = self._flow_trackers.get(code)
+        acc = self._minute_acc.get(code)
+        base = tracker.closed_flow_yi if tracker else 0.0
+        live = 0.0 if (acc is None or acc.flow_closed or acc.had_missing_oi) else acc.estimate_flow_yi()
+        return round(base + live, 2)
+
+    def persist_intraday_flow_estimates(self, trade_date: str | None = None) -> int:
+        """将当日各标的最终盘中估算净流持久化至 daily_intraday_flow_estimates"""
+        td = trade_date or self._current_date
+        if not td:
+            return 0
+        codes = sorted(set(self._flow_trackers.keys()) | set(self._minute_acc.keys()))
+        if not codes:
+            return 0
+        rows: list[dict[str, Any]] = []
+        for code in codes:
+            tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
+            acc = self._minute_acc.get(code)
+            est_yi = self._current_est_flow_yi(code)
+            valid_mins = tracker.valid_minutes
+            total_mins = tracker.total_minutes
+            partial = tracker.partial
+            if acc is not None and not acc.flow_closed:
+                total_mins += 1
+                if acc.had_missing_oi:
+                    partial = True
+                elif (acc.bar_outer + acc.bar_inner) > 0:
+                    valid_mins += 1
+            rows.append(
+                {
+                    "trade_date": td,
+                    "code": code,
+                    "est_intraday_net_flow_yi": est_yi,
+                    "valid_minutes": valid_mins,
+                    "total_minutes": total_mins,
+                    "partial": partial,
+                }
+            )
+        return self.db.upsert_intraday_flow_estimates(rows)
+
     def _open_minute_acc(
-        self, q: RealtimeQuote, slot_hhmm: str, start_amount: float, start_volume: float
+        self,
+        q: RealtimeQuote,
+        slot_hhmm: str,
+        start_amount: float,
+        start_volume: float,
+        start_outer: float | None = None,
+        start_inner: float | None = None,
     ) -> MinuteBarAccumulator:
+        has_oi = q.outer_vol is not None and q.inner_vol is not None
+        if not has_oi:
+            self._flow_trackers.setdefault(q.code, IntradayFlowTracker()).partial = True
         acc = MinuteBarAccumulator(
             hhmm=slot_hhmm,
             open=q.price,
@@ -302,36 +417,75 @@ class AnomalyDetector:
             start_volume=start_volume,
             last_amount=q.amount,
             last_volume=q.volume,
+            start_outer=(
+                0.0
+                if (has_oi and slot_hhmm == "09:30" and start_outer is None)
+                else (start_outer if (has_oi and start_outer is not None) else q.outer_vol)
+            ),
+            start_inner=(
+                0.0
+                if (has_oi and slot_hhmm == "09:30" and start_inner is None)
+                else (start_inner if (has_oi and start_inner is not None) else q.inner_vol)
+            ),
+            last_outer=q.outer_vol,
+            last_inner=q.inner_vol,
+            last_prem=q.effective_premium_pct,
+            last_pattern=q.action_pattern,
+            had_missing_oi=(not has_oi),
+            flow_closed=False,
             flushed=False,
             flushed_amount=start_amount,
         )
         self._minute_acc[q.code] = acc
         return acc
 
-    def _update_minute_bar(self, q: RealtimeQuote, trade_date: str, now: datetime) -> None:
+    def _update_minute_bar(self, q: RealtimeQuote, trade_date: str, now: datetime) -> bool:
         """按与腾讯一致的「分钟终点」口径实时聚合 1 分钟 K 线，并在 11:30/15:00 收尾轮询立即封口落库"""
         slot_hhmm, is_tail_flush = classify_intraday_minute_slot(now)
         if slot_hhmm is None:
-            return
+            return False
 
+        has_oi = q.outer_vol is not None and q.inner_vol is not None
         acc = self._minute_acc.get(q.code)
         if acc is None:
             start_amt = 0.0 if slot_hhmm == "09:30" else q.amount
             start_vol = 0.0 if slot_hhmm == "09:30" else q.volume
             acc = self._open_minute_acc(q, slot_hhmm, start_amt, start_vol)
         elif acc.hhmm != slot_hhmm:
+            self._finalize_bar_flow(q.code, acc)
             if acc.has_unflushed_data():
                 self._flush_minute_acc(q.code, trade_date, acc)
-            acc = self._open_minute_acc(q, slot_hhmm, acc.last_amount, acc.last_volume)
+            acc = self._open_minute_acc(
+                q,
+                slot_hhmm,
+                acc.last_amount,
+                acc.last_volume,
+                start_outer=acc.last_outer if (has_oi and not acc.had_missing_oi) else None,
+                start_inner=acc.last_inner if (has_oi and not acc.had_missing_oi) else None,
+            )
         else:
             acc.high = max(acc.high, q.price)
             acc.low = min(acc.low, q.price) if acc.low > 0 else q.price
             acc.close = q.price
             acc.last_amount = q.amount
             acc.last_volume = q.volume
+            acc.last_prem = q.effective_premium_pct
+            if not has_oi:
+                acc.had_missing_oi = True
+                self._flow_trackers.setdefault(q.code, IntradayFlowTracker()).partial = True
+            else:
+                if acc.start_outer is None:
+                    acc.start_outer = q.outer_vol
+                if acc.start_inner is None:
+                    acc.start_inner = q.inner_vol
+                acc.last_outer = q.outer_vol
+                acc.last_inner = q.inner_vol
 
-        if is_tail_flush and acc.has_unflushed_data():
-            self._flush_minute_acc(q.code, trade_date, acc, mark_flushed_even_if_zero=True)
+        if is_tail_flush:
+            if acc.has_unflushed_data():
+                self._flush_minute_acc(q.code, trade_date, acc, mark_flushed_even_if_zero=True)
+            return slot_hhmm == "15:00"
+        return False
 
     def get_live_minute_bar(self, code: str, trade_date: str) -> dict[str, Any] | None:
         """返回当日尚未封口落库的当前分钟实时累加棒（已封口或跨日返回 None，不覆盖官方回填数据）"""
@@ -614,6 +768,7 @@ class AnomalyDetector:
             pct_chg=q.pct_chg,
             action_pattern=action_pattern,
             confidence_score=confidence_score,
+            est_intraday_net_flow_yi=q.est_intraday_net_flow_yi,
             evidence=list(evidence) if evidence else None,
         )
 
@@ -827,6 +982,7 @@ class AnomalyDetector:
             "role": q.role,
             "action_pattern": q.action_pattern,
             "confidence_score": q.confidence_score,
+            "est_intraday_net_flow_yi": q.est_intraday_net_flow_yi,
             "futures_causality": self.latest_group_causality.get(q.index_group, "UNAVAILABLE"),
             "vol_ratio_30s": q.vol_ratio_30s,
             "vol_ratio_1m": q.vol_ratio_1m,
@@ -857,6 +1013,7 @@ class AnomalyDetector:
         avg_pct_60s = round(sum(t.pct_60s for t in trigs) / count, 3) if count else 0.0
         total_1m_yi = round(sum(t.amount_1m_wan for t in trigs) / 10000.0, 2)
         total_5m_yi = round(sum(t.amount_5m_wan for t in trigs) / 10000.0, 2)
+        total_est_flow_yi = round(sum(t.est_intraday_net_flow_yi for t in trigs), 2)
         payload: dict[str, Any] = {
             "signal_track": signal_track,
             "count": count,
@@ -864,6 +1021,7 @@ class AnomalyDetector:
             "avg_pct_60s": avg_pct_60s,
             "total_1m_yi": total_1m_yi,
             "total_5m_yi": total_5m_yi,
+            "est_intraday_net_flow_yi": total_est_flow_yi,
             "items": [t.to_metric_item() for t in trigs],
         }
         if groups is not None:
@@ -1160,11 +1318,14 @@ class AnomalyDetector:
             tuple[RealtimeQuote, Literal["BUY", "SELL", "NEUTRAL"], ActionPattern, float, float, float]
         ] = []
 
+        should_persist_close_flow = False
         for q in quotes:
             has_valid_quote = q.price > 0 and q.amount > 0
-
+            is_close_tail = False
             if record_minute_bars and has_valid_quote:
-                self._update_minute_bar(q, trade_date, now)
+                is_close_tail = self._update_minute_bar(q, trade_date, now)
+                if is_close_tail:
+                    should_persist_close_flow = True
 
             dq = self._ticks.setdefault(q.code, deque(maxlen=300))
             if has_valid_quote:
@@ -1278,6 +1439,15 @@ class AnomalyDetector:
             q.signal_direction = direction
             if passed_gate:
                 q.action_pattern = action_pattern
+
+            # 用最新分类的行为形态和真 IOPV 折溢价回写当前分钟棒，更新盘中实时估算净流（亿元）
+            acc_cur = self._minute_acc.get(q.code)
+            if acc_cur is not None:
+                acc_cur.last_prem = q.effective_premium_pct
+                acc_cur.last_pattern = q.action_pattern
+                if is_close_tail:
+                    self._finalize_bar_flow(q.code, acc_cur)
+            q.est_intraday_net_flow_yi = self._current_est_flow_yi(q.code)
 
             if not evaluate_alerts or not has_valid_quote:
                 q.signal_level = "NORMAL"
@@ -1665,6 +1835,9 @@ class AnomalyDetector:
                     ),
                 )
             )
+
+        if should_persist_close_flow:
+            self.persist_intraday_flow_estimates(trade_date)
 
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks

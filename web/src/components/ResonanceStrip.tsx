@@ -121,6 +121,20 @@ export function ResonanceStrip({
                 </span>
               </span>
             </div>
+
+            {typeof g.est_intraday_net_flow_yi === "number" && (
+              <div
+                className="flex items-baseline justify-between gap-1 text-[11px] tabular-nums text-muted"
+                title="盘中主动流 + IOPV 修正估算净流（估算口径）"
+              >
+                <span>估算净流(估)</span>
+                <span
+                  className={`font-mono font-medium ${ashareTextClass(g.est_intraday_net_flow_yi)}`}
+                >
+                  {fmtSigned(g.est_intraday_net_flow_yi, 2, "亿")}
+                </span>
+              </div>
+            )}
           </button>
         );
       })}

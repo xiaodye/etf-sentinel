@@ -114,6 +114,7 @@ class RealtimeQuote(BaseModel):
     ofi_300s: float | None = None
     action_pattern: ActionPattern | None = None
     confidence_score: int = 0
+    est_intraday_net_flow_yi: float = 0.0
     signal_level: str = "NORMAL"            # NORMAL / WARN / STRONG
     signal_direction: str = "NEUTRAL"       # BUY / SELL / NEUTRAL
 

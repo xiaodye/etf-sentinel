@@ -27,6 +27,7 @@ from app.notifier.cards import (
     kpi_column_set,
     short_etf_label,
     signed_pct_md,
+    signed_value_md,
     table_card_element,
     vchart_bar_card_element,
     vchart_line_card_element,
@@ -321,11 +322,17 @@ class FeishuNotifier:
                 prem_val_md += f" <font color='grey'>({delta_prem_60s:+.2f}%)</font>"
             nt_vr = max(vr_5m, vr_1m) if (vr_5m > 0 or vr_1m > 0) else short_vr
             nt_vr_md = f"**{nt_vr:.2f}x**" if nt_vr > 0 else "**无基线**"
+            est_flow = metrics.get("est_intraday_net_flow_yi")
+            fourth_kpi = (
+                ("盘中估算净流(估)", signed_value_md(float(est_flow), " 亿"))
+                if est_flow is not None
+                else ("当日涨跌", signed_pct_md(pct_chg))
+            )
             kpis = [
                 (prem_label, prem_val_md),
                 ("中位数量比", nt_vr_md),
                 ("主动买卖 OFI", f"**{_format_ofi_md(eff_ofi)}**"),
-                ("当日涨跌", signed_pct_md(pct_chg)),
+                fourth_kpi,
             ]
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
@@ -433,11 +440,19 @@ class FeishuNotifier:
                 (float(i.get("vol_ratio") or i.get("vol_ratio_5m") or 0.0) for i in items),
                 default=0.0,
             )
+            est_flow_res = metrics.get("est_intraday_net_flow_yi")
+            if est_flow_res is not None:
+                fourth_res_kpi = (
+                    "盘中估算净流(估)",
+                    signed_value_md(float(est_flow_res), " 亿"),
+                )
+            else:
+                fourth_res_kpi = (amt_label, f"**{amt_val:.2f} 亿**")
             kpis = [
                 ("真IOPV折溢价", prem_kpi_md),
                 ("最高中位量比", f"**{max_vr:.2f}x**" if max_vr > 0 else f"**{count} 只**"),
                 ("平均主动 OFI", f"**{_format_ofi_md(avg_ofi)}**"),
-                (amt_label, f"**{amt_val:.2f} 亿**"),
+                fourth_res_kpi,
             ]
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]

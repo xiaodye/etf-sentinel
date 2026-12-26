@@ -111,6 +111,19 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts (ts DESC);
                 CREATE INDEX IF NOT EXISTS idx_alerts_date ON alerts (trade_date DESC);
+
+                CREATE TABLE IF NOT EXISTS daily_intraday_flow_estimates (
+                    trade_date TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    est_intraday_net_flow_yi REAL DEFAULT 0,
+                    valid_minutes INTEGER DEFAULT 0,
+                    total_minutes INTEGER DEFAULT 0,
+                    partial INTEGER DEFAULT 0,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (trade_date, code)
+                );
+                CREATE INDEX IF NOT EXISTS idx_intraday_flow_date
+                    ON daily_intraday_flow_estimates (trade_date DESC);
                 """
             )
             # 初始化默认配置（若不存在，或仍为未自定义过的旧版 11 只默认池则自动升级至新版 24 只国家队池）
@@ -563,6 +576,89 @@ class Database:
                 (code, days),
             ).fetchall()
             return [dict(r) for r in reversed(rows)]
+
+    # -------- Daily Intraday Flow Estimates --------
+    def upsert_intraday_flow_estimates(self, rows: list[dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        payload = [
+            {
+                "trade_date": str(r["trade_date"]),
+                "code": str(r["code"]),
+                "est_intraday_net_flow_yi": round(float(r.get("est_intraday_net_flow_yi") or 0.0), 4),
+                "valid_minutes": int(r.get("valid_minutes") or 0),
+                "total_minutes": int(r.get("total_minutes") or 0),
+                "partial": 1 if r.get("partial") else 0,
+            }
+            for r in rows
+        ]
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO daily_intraday_flow_estimates
+                    (trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at)
+                VALUES (:trade_date, :code, :est_intraday_net_flow_yi, :valid_minutes, :total_minutes, :partial, CURRENT_TIMESTAMP)
+                ON CONFLICT(trade_date, code) DO UPDATE SET
+                    est_intraday_net_flow_yi=excluded.est_intraday_net_flow_yi,
+                    valid_minutes=excluded.valid_minutes,
+                    total_minutes=excluded.total_minutes,
+                    partial=excluded.partial,
+                    updated_at=CURRENT_TIMESTAMP
+                """,
+                payload,
+            )
+            return len(payload)
+
+    def get_intraday_flow_estimates_by_date(self, trade_date: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at
+                FROM daily_intraday_flow_estimates
+                WHERE trade_date = ?
+                ORDER BY code ASC
+                """,
+                (trade_date,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["partial"] = bool(d["partial"])
+                out.append(d)
+            return out
+
+    def get_intraday_flow_estimates_history(
+        self, days: int = 45
+    ) -> dict[str, list[dict[str, Any]]]:
+        with self.connect() as conn:
+            dates = [
+                r["trade_date"]
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT trade_date FROM daily_intraday_flow_estimates
+                    ORDER BY trade_date DESC LIMIT ?
+                    """,
+                    (days,),
+                ).fetchall()
+            ]
+            if not dates:
+                return {}
+            placeholders = ",".join("?" for _ in dates)
+            rows = conn.execute(
+                f"""
+                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at
+                FROM daily_intraday_flow_estimates
+                WHERE trade_date IN ({placeholders})
+                ORDER BY trade_date ASC, code ASC
+                """,
+                dates,
+            ).fetchall()
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                d = dict(r)
+                d["partial"] = bool(d["partial"])
+                grouped.setdefault(str(d["trade_date"]), []).append(d)
+            return grouped
 
     # -------- Alerts --------
     def insert_alert(self, alert: dict[str, Any]) -> int:

@@ -382,3 +382,65 @@ def pick_dominant_pattern(patterns: list[ActionPattern | None]) -> ActionPattern
     non_div = [p for p in valid if p != "DIVERGENCE"]
     pool = non_div or valid
     return Counter(pool).most_common(1)[0][0]
+
+
+def compute_minute_est_net_flow_yi(
+    bar_amount_yuan: float,
+    bar_outer: float,
+    bar_inner: float,
+    effective_premium_pct: float,
+    action_pattern: ActionPattern | None = None,
+) -> float:
+    """
+    分钟级盘中资金净流估算（亿元）：
+    bar_est_net_flow_yi = (bar_amount_yuan / 1e8) * signed_effective_ofi * prem_weight
+    - 同向显著折溢价（|prem| >= 0.05%）：prem_weight = 1.0
+    - 平价常规换手区间（|prem| < 0.05%）：prem_weight = 0.5
+    - 反向背离且命中明确托底（SUPPORT_ABSORB）/ 压盘（CAP_PRESSURE）：按承接/压盘方向以 0.4 权重计入
+    - 普通反向背离：衰减为 0.2
+    """
+    if bar_amount_yuan <= 0:
+        return 0.0
+    total_oi = bar_outer + bar_inner
+    if total_oi <= 0:
+        return 0.0
+    ofi_1m = (bar_outer - bar_inner) / total_oi
+    bar_amt_yi = bar_amount_yuan / 1e8
+
+    if action_pattern == "SUPPORT_ABSORB" and ofi_1m <= 0:
+        signed_ofi = abs(ofi_1m)
+        prem_weight = 0.4
+    elif action_pattern == "CAP_PRESSURE" and ofi_1m >= 0:
+        signed_ofi = -abs(ofi_1m)
+        prem_weight = 0.4
+    elif abs(effective_premium_pct) < 0.05:
+        signed_ofi = ofi_1m
+        prem_weight = 0.5
+    elif (ofi_1m * effective_premium_pct) > 0:
+        signed_ofi = ofi_1m
+        prem_weight = 1.0
+    else:
+        signed_ofi = ofi_1m
+        prem_weight = 0.2
+
+    return round(bar_amt_yi * signed_ofi * prem_weight, 4)
+
+
+def compute_flow_reconciliation(
+    intraday_est_yi: float | None,
+    official_yi: float | None,
+) -> tuple[float | None, bool | None]:
+    """
+    对照盘中估算净流与交易所官方实锤净申赎：
+    - diff_yi = official_yi - intraday_est_yi
+    - 同为正、同为负或均在 ±5 亿平稳区间内记为方向吻合（True）
+    """
+    if intraday_est_yi is None or official_yi is None:
+        return None, None
+    diff_yi = round(official_yi - intraday_est_yi, 2)
+    direction_match = (
+        (intraday_est_yi > 0 and official_yi > 0)
+        or (intraday_est_yi < 0 and official_yi < 0)
+        or (abs(intraday_est_yi) <= 5.0 and abs(official_yi) <= 5.0)
+    )
+    return diff_yi, direction_match

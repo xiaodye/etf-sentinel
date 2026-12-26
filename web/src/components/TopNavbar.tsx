@@ -87,6 +87,11 @@ export function TopNavbar({
   const degradedItems: DegradedItem[] = live?.degraded_items ?? health?.degraded_items ?? [];
   const benchmarks: Record<string, BenchmarkQuote> = live?.benchmarks || {};
   const futuresMap: Record<string, FuturesQuote> = live?.futures || {};
+  const totalEstFlowYi =
+    typeof live?.total_est_intraday_net_flow_yi === "number"
+      ? live.total_est_intraday_net_flow_yi
+      : null;
+  const estFlowPartial = Boolean(live?.est_flow_partial);
   const isTrading = marketStatus.includes("交易中") || marketStatus.includes("竞价");
 
   const benchEntries = BENCH_ORDER.map((key) => ({ key, data: benchmarks[key] })).filter(
@@ -315,10 +320,28 @@ export function TopNavbar({
         </div>
       </div>
 
-      {/* Benchmark Indices & Index Futures Ticker Strip */}
-      {(benchEntries.length > 0 || futuresEntries.length > 0) && (
+      {/* Benchmark Indices, Index Futures & Intraday Net Flow Ticker Strip */}
+      {(benchEntries.length > 0 || futuresEntries.length > 0 || totalEstFlowYi !== null) && (
         <div className="border-t border-border/70 bg-surface/60">
           <div className="mx-auto flex max-w-[1600px] items-center gap-2 overflow-x-auto px-4 py-1.5 sm:px-6">
+            {totalEstFlowYi !== null && (
+              <div
+                title="全池盘中主动流 + 真IOPV 修正估算净流（估算口径，不单独推飞书，次日 08:45 以官方份额实锤对照）"
+                className="flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-xs tabular-nums"
+              >
+                <span className="text-muted">全池估流(估)</span>
+                <span
+                  className={`font-mono font-semibold ${ashareTextClass(totalEstFlowYi)}`}
+                >
+                  {fmtSigned(totalEstFlowYi, 2, "亿")}
+                </span>
+                {estFlowPartial && (
+                  <span className="rounded bg-[#d97706]/15 px-1 py-0 text-[10px] text-[#b45309] dark:text-[#e5a93c]">
+                    含缺口
+                  </span>
+                )}
+              </div>
+            )}
             {benchEntries.map(({ key, data }) => (
               <div
                 key={key}

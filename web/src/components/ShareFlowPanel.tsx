@@ -165,6 +165,9 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
     (daily.length ? daily[daily.length - 1] : null);
   const breakdown = data?.latest_breakdown || [];
   const missingLatest = data?.missing_latest_items || [];
+  const reconcileDays = [...daily]
+    .filter((d) => d.intraday_est_flow_yi !== null && d.intraday_est_flow_yi !== undefined)
+    .reverse();
   const total30d = (daily.length ? daily[daily.length - 1].cumulative_flow_yi : null) ?? 0;
   const hasMissingSz = missingLatest.some((m) => m.exchange === "SZ");
   const missingSummaryText = hasMissingSz
@@ -235,9 +238,13 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
                 : "--"}
           </div>
           <div className="mt-1 text-xs text-muted">
-            {missingLatest.length > 0
-              ? missingSummaryText
-              : "红净申购（护盘）· 绿净赎回（派发）"}
+            {latestDay &&
+            latestDay.intraday_est_flow_yi !== null &&
+            latestDay.intraday_est_flow_yi !== undefined
+              ? `盘中估算 ${fmtSigned(latestDay.intraday_est_flow_yi, 2, "亿")} · 差值 ${fmtSigned(latestDay.flow_est_diff_yi ?? 0, 2, "亿")}（${latestDay.flow_direction_match ? "方向一致" : "方向偏离"}）`
+              : missingLatest.length > 0
+                ? missingSummaryText
+                : "红净申购（护盘）· 绿净赎回（派发）"}
           </div>
         </Card>
 
@@ -330,6 +337,77 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
           </div>
         </Card.Content>
       </Card>
+
+      {/* Intraday Estimate vs Official Reconciliation Table */}
+      {reconcileDays.length > 0 && (
+        <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">
+          <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <span className="text-sm font-semibold text-foreground">
+              盘中估算净流（估）vs 交易所官方实锤偏差复盘
+            </span>
+            <span className="text-xs text-muted">
+              偏差 = 官方实锤 − 盘中估算；同正/同负或均在 ±5 亿平稳区间内为方向吻合
+            </span>
+          </Card.Header>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs tabular-nums">
+              <thead>
+                <tr className="border-b border-border bg-surface-secondary/60 text-muted">
+                  <th className="px-4 py-2.5 font-medium">交易日</th>
+                  <th className="px-3 py-2.5 text-right font-medium">盘中估算净流(估)</th>
+                  <th className="px-3 py-2.5 text-right font-medium">交易所官方实锤</th>
+                  <th className="px-3 py-2.5 text-right font-medium">金额偏差(官方-估)</th>
+                  <th className="px-4 py-2.5 font-medium">方向吻合度</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {reconcileDays.map((d) => (
+                  <tr
+                    key={d.trade_date}
+                    className="transition-colors hover:bg-surface-secondary/50"
+                  >
+                    <td className="px-4 py-2.5 font-mono font-medium text-foreground">
+                      {d.trade_date}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(d.intraday_est_flow_yi)}`}
+                    >
+                      {fmtSigned(d.intraday_est_flow_yi, 2, " 亿")}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-right font-mono font-semibold ${ashareTextClass(d.total_net_flow_yi)}`}
+                    >
+                      {d.total_net_flow_yi !== null
+                        ? fmtSigned(d.total_net_flow_yi, 2, " 亿")
+                        : "--"}
+                    </td>
+                    <td
+                      className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(d.flow_est_diff_yi)}`}
+                    >
+                      {d.flow_est_diff_yi !== null && d.flow_est_diff_yi !== undefined
+                        ? fmtSigned(d.flow_est_diff_yi, 2, " 亿")
+                        : "--"}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {d.flow_direction_match === true ? (
+                        <Chip size="sm" color="success" variant="soft" className="h-5 px-2 text-[11px]">
+                          方向一致
+                        </Chip>
+                      ) : d.flow_direction_match === false ? (
+                        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
+                          方向偏离
+                        </Chip>
+                      ) : (
+                        <span className="text-muted">待实锤</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {/* Latest Breakdown Table */}
       <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">

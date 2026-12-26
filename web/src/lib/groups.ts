@@ -48,6 +48,7 @@ export function aggregateDisplayGroups(
   let activeWarn = 0;
   let activeStrong = 0;
   let totalAmountYi = 0;
+  let totalEstFlowYi = 0;
   let weightedBenchPctSum = 0;
   let weightedPremSum = 0;
   let weightedIopvPremSum = 0;
@@ -59,6 +60,7 @@ export function aggregateDisplayGroups(
     activeWarn += Number(g.active_warn || 0);
     activeStrong += Number(g.active_strong || 0);
     totalAmountYi += Number(g.total_amount_yi || 0);
+    totalEstFlowYi += Number(g.est_intraday_net_flow_yi || 0);
     weightedBenchPctSum += Number(g.benchmark_pct || 0) * weight;
     weightedPremSum += Number(g.avg_rel_premium_pct || 0) * weight;
     weightedIopvPremSum +=
@@ -129,6 +131,7 @@ export function aggregateDisplayGroups(
     active_warn: activeWarn,
     active_strong: activeStrong,
     total_amount_yi: Number(totalAmountYi.toFixed(2)),
+    est_intraday_net_flow_yi: Number(totalEstFlowYi.toFixed(2)),
     avg_rel_premium_pct: avgRelPremPct,
     avg_iopv_premium_pct: avgIopvPremPct,
     avg_iopv_premium_source: avgIopvPremSource,

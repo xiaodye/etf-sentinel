@@ -4,6 +4,7 @@ from typing import Any
 
 from app.calendar_cn import latest_completed_trading_day, now_cn
 from app.db import Database
+from app.engine.scoring import compute_flow_reconciliation
 from app.models import DailyShareRecord, RealtimeQuote, WatchlistItem, estimate_net_flow_yi
 from app.notifier.cards import (
     ASHARE_GREEN,
@@ -47,8 +48,9 @@ def build_close_report_card(
     benchmarks: dict[str, dict[str, Any]],
     trade_date: str | None = None,
     degraded_items: list[dict[str, Any]] | None = None,
+    est_flow_partial: bool = False,
 ) -> dict[str, Any]:
-    """15:10 收盘量价异动快报（Card JSON 2.0：KPI + VChart 柱图 + 原生对齐表格 + 折叠回放/健康附注）"""
+    """15:10 收盘量价异动快报（Card JSON 2.0：KPI + 估算净流 + VChart 柱图 + 原生对齐表格 + 折叠回放/健康附注）"""
     trade_date = trade_date or latest_completed_trading_day()
     resolved_url = db.get_feishu_config().get("web_base_url", "")
     alerts = db.get_alerts(limit=50, trade_date=trade_date)
@@ -56,6 +58,7 @@ def build_close_report_card(
     warn_cnt = sum(1 for a in alerts if a["level"] == "WARN")
 
     total_turnover_yi = round(sum(q.amount for q in quotes) / 1e8, 2)
+    total_est_flow_yi = round(sum(float(q.est_intraday_net_flow_yi or 0.0) for q in quotes), 2)
 
     hs300 = benchmarks.get("HS300", {})
     sse = benchmarks.get("SSE", {})
@@ -63,9 +66,14 @@ def build_close_report_card(
     hs300_pct = float(hs300.get("pct_chg") or 0.0)
     idx_kpi_md = f"{signed_pct_md(sse_pct)} / {signed_pct_md(hs300_pct)}"
 
+    est_flow_kpi_md = signed_value_md(total_est_flow_yi, " 亿")
+    if est_flow_partial:
+        est_flow_kpi_md += " <font color='grey'>(缺口)</font>"
+
     kpis = [
         ("上证 / 沪深300", idx_kpi_md),
         ("全池合计成交", f"**{total_turnover_yi:.2f} 亿元**"),
+        ("全池估算净流(估)", est_flow_kpi_md),
         ("盘中异动(强/单)", f"**{strong_cnt} / {warn_cnt}**"),
     ]
     elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
@@ -97,7 +105,8 @@ def build_close_report_card(
             {"name": "etf", "display_name": "标的", "data_type": "text", "width": "auto"},
             {"name": "pct", "display_name": "涨跌幅", "data_type": "lark_md", "width": "auto"},
             {"name": "turnover", "display_name": "成交额(亿)", "data_type": "text", "width": "auto"},
-            {"name": "prem", "display_name": "相对溢价", "data_type": "lark_md", "width": "auto"},
+            {"name": "prem", "display_name": "IOPV折溢价", "data_type": "lark_md", "width": "auto"},
+            {"name": "est_flow", "display_name": "估算净流(估)", "data_type": "lark_md", "width": "auto"},
         ]
         table_rows = []
         for q in sorted_q:
@@ -106,7 +115,10 @@ def build_close_report_card(
                     "etf": f"{q.name} ({q.code})",
                     "pct": signed_pct_md(q.pct_chg, bold=False),
                     "turnover": f"{q.amount / 1e8:.2f}",
-                    "prem": signed_pct_md(q.rel_premium_pct, bold=False),
+                    "prem": signed_pct_md(q.effective_premium_pct, bold=False),
+                    "est_flow": signed_value_md(
+                        float(q.est_intraday_net_flow_yi or 0.0), "亿", bold=False
+                    ),
                 }
             )
         elements.append(table_card_element(table_cols, table_rows, page_size=min(10, max(5, len(table_rows)))))
@@ -154,7 +166,7 @@ def build_close_report_card(
         elements=elements,
         button_label="打开实时看盘看板",
         button_url=build_dashboard_url(resolved_url, "/"),
-        footer="ETF Sentinel · 交易所官方份额将在次日 08:45 盘前实锤卡片中核对确认",
+        footer="ETF Sentinel · 估算净流为盘中主动流+IOPV修正估算口径，交易所官方份额将在次日 08:45 实锤确认",
     )
 
 
@@ -234,6 +246,31 @@ def build_preopen_share_report_card(
         )
     if notice_lines:
         elements.append({"tag": "markdown", "content": "\n".join(notice_lines)})
+
+    # 昨日盘中估算净流 vs 交易所官方实锤偏差对照（无估算历史日优雅省略）
+    est_rows = db.get_intraday_flow_estimates_by_date(trade_date)
+    if enabled_codes:
+        est_rows = [r for r in est_rows if r["code"] in enabled_codes]
+    if est_rows and ok_rows:
+        intraday_est_yi = round(
+            sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in est_rows), 2
+        )
+        est_partial = any(bool(r.get("partial")) for r in est_rows)
+        diff_yi, dir_match = compute_flow_reconciliation(intraday_est_yi, total_net_yi)
+        match_text = (
+            color_md("**方向一致**", "red" if total_net_yi >= 0 else "green")
+            if dir_match
+            else color_md("**方向偏离**", "orange")
+        )
+        partial_note = "（盘中含冷备缺口）" if est_partial else ""
+        reconcile_md = (
+            f"**📐 昨日盘中估算 vs 官方实锤对照**{partial_note}\n"
+            f"盘中估算（估）：{signed_value_md(intraday_est_yi, ' 亿元')} ｜ "
+            f"官方实锤：{signed_value_md(total_net_yi, ' 亿元')} ｜ "
+            f"差值（官方-估算）：{signed_value_md(float(diff_yi or 0.0), ' 亿元')} ｜ "
+            f"{match_text}"
+        )
+        elements.append({"tag": "markdown", "content": reconcile_md})
 
     # 原生 VChart 红绿净申赎柱状图（仅存在有效单日净申赎时渲染）
     if ok_rows:
@@ -377,6 +414,7 @@ def build_shares_history_payload(
     szse_latest_date = db.get_latest_share_date("SZ")
     hs300 = db.get_benchmark_history("000300", days=days + 10)
     hs300_map = {b["trade_date"]: b for b in hs300}
+    intraday_est_by_date = db.get_intraday_flow_estimates_history(days=days + 10)
 
     by_date: dict[str, dict[str, Any]] = {}
     day_cum_delta: dict[str, float] = {}
@@ -444,6 +482,25 @@ def build_shares_history_payload(
             d_item["total_net_flow_yi"] = None
         cum = round(cum + day_cum_delta.get(k, 0.0), 2)
         d_item["cumulative_flow_yi"] = cum
+
+        est_rows_day = intraday_est_by_date.get(k) or []
+        if enabled_codes:
+            est_rows_day = [r for r in est_rows_day if r["code"] in enabled_codes]
+        if est_rows_day:
+            est_sum = round(
+                sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in est_rows_day), 2
+            )
+            diff_yi, dir_match = compute_flow_reconciliation(
+                est_sum, d_item["total_net_flow_yi"]
+            )
+            d_item["intraday_est_flow_yi"] = est_sum
+            d_item["flow_est_diff_yi"] = diff_yi
+            d_item["flow_direction_match"] = dir_match
+        else:
+            d_item["intraday_est_flow_yi"] = None
+            d_item["flow_est_diff_yi"] = None
+            d_item["flow_direction_match"] = None
+
         daily.append(d_item)
 
     if anchor_date and anchor_date in by_date:
