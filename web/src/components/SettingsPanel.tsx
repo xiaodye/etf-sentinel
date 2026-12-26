@@ -5,7 +5,19 @@ import { FeishuSettingsCard } from "./settings/FeishuSettingsCard";
 import { ThresholdsSettingsCard } from "./settings/ThresholdsSettingsCard";
 import { WatchlistSettingsCard } from "./settings/WatchlistSettingsCard";
 
-const DEFAULT_GROUPS = ["HS300", "SSE50", "CSI500", "CSI1000", "CHINEXT", "STAR50", "A500"];
+const DEFAULT_GROUPS = [
+  "HS300",
+  "SSE50",
+  "CSI500",
+  "CSI1000",
+  "CHINEXT",
+  "STAR50",
+  "SZ100",
+  "SSE180",
+  "SSE180FIN",
+  "CSI800",
+  "MSCIA50",
+];
 
 export function SettingsPanel() {
   const queryClient = useQueryClient();

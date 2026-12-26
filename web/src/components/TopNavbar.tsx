@@ -47,7 +47,10 @@ const BENCH_ORDER = [
   "CSI1000",
   "CHINEXT",
   "STAR50",
-  "A500",
+  "SZ100",
+  "SSE180",
+  "CSI800",
+  "SSE180FIN",
 ] as const;
 
 export function TopNavbar({

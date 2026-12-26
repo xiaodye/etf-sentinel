@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.calendar_cn import previous_trading_day
-from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
+from app.config import (
+    DEFAULT_THRESHOLDS,
+    DEFAULT_WATCHLIST,
+    LEGACY_DEFAULT_WATCHLIST_CODES,
+    settings,
+)
 from app.models import estimate_net_flow_yi
 
 
@@ -106,8 +111,13 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_alerts_date ON alerts (trade_date DESC);
                 """
             )
-            # 初始化默认配置（若不存在）
-            if not self._get_raw(conn, "watchlist"):
+            # 初始化默认配置（若不存在，或仍为未自定义过的旧版 11 只默认池则自动升级至新版 24 只国家队池）
+            existing_watchlist = self._get_raw(conn, "watchlist")
+            if not existing_watchlist or (
+                isinstance(existing_watchlist, list)
+                and tuple(str(x.get("code", "")) for x in existing_watchlist if isinstance(x, dict))
+                == LEGACY_DEFAULT_WATCHLIST_CODES
+            ):
                 self._set_raw(conn, "watchlist", DEFAULT_WATCHLIST)
             if not self._get_raw(conn, "thresholds"):
                 self._set_raw(conn, "thresholds", DEFAULT_THRESHOLDS)

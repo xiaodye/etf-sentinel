@@ -296,7 +296,7 @@ async def get_all_config() -> dict[str, Any]:
             "receive_id_type": fcfg.get("receive_id_type", "open_id"),
             "web_base_url": fcfg.get("web_base_url", ""),
         },
-        "benchmark_groups": list(BENCHMARK_INDICES.keys()),
+        "benchmark_groups": [k for k in BENCHMARK_INDICES.keys() if k != "SSE"],
     }
 
 

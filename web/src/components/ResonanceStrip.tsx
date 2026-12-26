@@ -21,7 +21,7 @@ export function ResonanceStrip({
   if (!groups.length) return null;
 
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
       {groups.map((g) => {
         const isSelected = selectedGroup === g.group;
         const hasStrong = g.active_strong > 0;
