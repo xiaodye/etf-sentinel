@@ -48,6 +48,27 @@ def _short_etf_label(name: str, code: str) -> str:
     return f"{clean}({code[-3:]})" if clean else code
 
 
+def _pick_short_pct(
+    pct_30s: float, pct_60s: float, direction: str, fallback: float = 0.0
+) -> float:
+    """按告警方向优先选取同向短窗涨跌幅（避免 60s 触发但 30s 轻微回撤时展示反号读数）"""
+    if direction == "BUY":
+        if pct_30s > 0:
+            return pct_30s
+        if pct_60s > 0:
+            return pct_60s
+    elif direction == "SELL":
+        if pct_30s < 0:
+            return pct_30s
+        if pct_60s < 0:
+            return pct_60s
+    if abs(pct_30s) > 0:
+        return pct_30s
+    if abs(pct_60s) > 0:
+        return pct_60s
+    return fallback
+
+
 class FeishuNotifier:
     """
     飞书自建应用单聊推送器（Card JSON 2.0）：
@@ -160,8 +181,6 @@ class FeishuNotifier:
             template=template,
             tags=[(tag_label, tag_color)],
             elements=elements,
-            button_label="打开监控看板检查状态" if web_base_url else "",
-            button_url=build_dashboard_url(web_base_url, "/"),
             footer="ETF Sentinel · 系统健康守护",
         )
 
@@ -254,7 +273,7 @@ class FeishuNotifier:
             template=template,
             tags=tags,
             elements=elements,
-            button_label="打开看板看分时/K线大图" if (web_base_url and code) else "",
+            button_label="打开看板看分时/K线大图",
             button_url=build_dashboard_url(web_base_url, "/", {"code": code}) if code else "",
             footer="ETF Sentinel · 盘中信号仅供参考，次日 08:45 将以交易所官方份额实锤确认",
         )
@@ -268,9 +287,12 @@ class FeishuNotifier:
         count = int(metrics.get("count") or len(items))
         avg_30s = float(metrics.get("avg_pct_30s") or 0.0)
         avg_60s = float(metrics.get("avg_pct_60s") or 0.0)
-        avg_short = avg_30s if abs(avg_30s) > 0 else avg_60s
-        if avg_short == 0.0 and items:
-            avg_short = round(sum(float(i.get("pct_chg") or 0.0) for i in items) / len(items), 2)
+        avg_day = (
+            round(sum(float(i.get("pct_chg") or 0.0) for i in items) / len(items), 2)
+            if items
+            else 0.0
+        )
+        avg_short = _pick_short_pct(avg_30s, avg_60s, alert.direction, fallback=avg_day)
 
         total_1m_yi = float(metrics.get("total_1m_yi") or 0.0)
         total_5m_yi = float(metrics.get("total_5m_yi") or 0.0)
@@ -302,9 +324,12 @@ class FeishuNotifier:
                     {
                         "etf": _short_etf_label(str(it.get("name", "")), str(it.get("code", ""))),
                         "val": round(
-                            float(it.get("pct_30s") or 0.0)
-                            if abs(float(it.get("pct_30s") or 0.0)) > 0
-                            else float(it.get("pct_60s") or it.get("pct_chg") or 0.0),
+                            _pick_short_pct(
+                                float(it.get("pct_30s") or 0.0),
+                                float(it.get("pct_60s") or 0.0),
+                                alert.direction,
+                                fallback=float(it.get("pct_chg") or 0.0),
+                            ),
                             2,
                         ),
                     }
@@ -342,9 +367,12 @@ class FeishuNotifier:
             ]
             table_rows = []
             for it in items:
-                p30 = float(it.get("pct_30s") or 0.0)
-                p60 = float(it.get("pct_60s") or 0.0)
-                p_short = p30 if abs(p30) > 0 else p60
+                p_short = _pick_short_pct(
+                    float(it.get("pct_30s") or 0.0),
+                    float(it.get("pct_60s") or 0.0),
+                    alert.direction,
+                    fallback=0.0,
+                )
                 vr = float(
                     max(
                         float(it.get("vol_ratio_30s") or 0.0),
@@ -385,7 +413,7 @@ class FeishuNotifier:
             template=template,
             tags=tags,
             elements=elements,
-            button_label=btn_label if web_base_url else "",
+            button_label=btn_label,
             button_url=btn_url,
             footer="ETF Sentinel · 盘中共振强信号，次日 08:45 将以交易所官方份额实锤确认",
         )
@@ -490,7 +518,7 @@ class FeishuNotifier:
             template="blue",
             tags=[("Card 2.0", "blue"), ("通道正常", "green")],
             elements=elements,
-            button_label="打开 ETF Sentinel 实时看板" if web_base_url else "",
+            button_label="打开 ETF Sentinel 实时看板",
             button_url=build_dashboard_url(web_base_url, "/"),
             footer="ETF Sentinel · Mac Mini Docker",
         )

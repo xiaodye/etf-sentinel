@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.calendar_cn import previous_trading_day
-from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, DEFAULT_WEB_BASE_URL, settings
+from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
 from app.models import estimate_net_flow_yi
 
 
@@ -166,7 +166,7 @@ class Database:
         if "web_base_url" in stored:
             web_base_url = str(stored.get("web_base_url") or "").strip()
         else:
-            web_base_url = (settings.feishu_web_base_url or DEFAULT_WEB_BASE_URL).strip()
+            web_base_url = settings.feishu_web_base_url.strip()
         # 环境变量优先补全凭证空值；web_base_url 仅在未落库时回落默认值，显式清空保存为 "" 后不再回落
         return {
             "app_id": stored.get("app_id") or settings.feishu_app_id,

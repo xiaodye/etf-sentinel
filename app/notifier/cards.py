@@ -32,16 +32,16 @@ def color_md(text: str, color: str) -> str:
     return f"<font color='{color}'>{text}</font>"
 
 
+def signed_value_md(
+    val: float, unit: str = "%", decimals: int = 2, *, bold: bool = True
+) -> str:
+    text = f"{val:+.{decimals}f}{unit}"
+    colored = color_md(text, "red" if val > 0 else ("green" if val < 0 else "grey"))
+    return f"**{colored}**" if bold else colored
+
+
 def signed_pct_md(val: float, decimals: int = 2, *, bold: bool = True) -> str:
-    text = f"{val:+.{decimals}f}%"
-    colored = color_md(text, "red" if val > 0 else ("green" if val < 0 else "grey"))
-    return f"**{colored}**" if bold else colored
-
-
-def signed_yi_md(val: float, decimals: int = 2, *, bold: bool = True) -> str:
-    text = f"{val:+.{decimals}f}亿"
-    colored = color_md(text, "red" if val > 0 else ("green" if val < 0 else "grey"))
-    return f"**{colored}**" if bold else colored
+    return signed_value_md(val, "%", decimals, bold=bold)
 
 
 def kpi_column_set(
@@ -49,7 +49,7 @@ def kpi_column_set(
     *,
     background_style: str = "grey",
 ) -> dict[str, Any]:
-    """生成 3–4 列大字加粗 KPI 分栏（Card 2.0 column_set）"""
+    """生成 3–4 列大字加粗 KPI 分栏（Card 2.0 column_set，移动端 2 列并排、桌面端自适应展开）"""
     columns = [
         {
             "tag": "column",
@@ -59,16 +59,23 @@ def kpi_column_set(
             "elements": [
                 {
                     "tag": "markdown",
-                    "content": f"<font color='grey'>{label}</font>\n{value_md}",
+                    "content": f"<font color='grey'>{label}</font>",
+                    "text_size": "notation",
                     "text_align": "left",
-                }
+                },
+                {
+                    "tag": "markdown",
+                    "content": value_md,
+                    "text_size": "heading",
+                    "text_align": "left",
+                },
             ],
         }
         for label, value_md in items
     ]
     return {
         "tag": "column_set",
-        "flex_mode": "stretch",
+        "flex_mode": "bisect" if len(items) >= 4 else "trisect",
         "background_style": background_style,
         "horizontal_spacing": "8px",
         "columns": columns,

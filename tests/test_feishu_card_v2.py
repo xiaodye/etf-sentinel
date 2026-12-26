@@ -294,16 +294,46 @@ async def test_intraday_resonance_health_and_test_cards_v2(tmp_path: Path) -> No
     assert len(tables[0]["rows"]) == 2
     assert _extract_button_urls(c_res) == ["http://100.100.1.88:8765/?group=HS300"]
 
-    # Cross-group resonance jumps to "/"
-    cross_res = group_fast_res.model_copy(
-        update={"category": "CROSS_RESONANCE", "index_group": "ALL", "direction": "SELL"}
+    # Cross-group VOLUME resonance (signal_track="volume") -> vol_ratio bar chart + 5m合计成交 + "/" URL
+    cross_vol_res = group_fast_res.model_copy(
+        update={
+            "category": "CROSS_RESONANCE",
+            "index_group": "ALL",
+            "direction": "SELL",
+            "metrics": {**group_fast_res.metrics, "signal_track": "volume"},
+        }
     )
-    await notifier.send_alert(cross_res)
-    assert sent[1]["schema"] == "2.0"
-    assert sent[1]["header"]["template"] == "green"
-    assert _extract_button_urls(sent[1]) == ["http://100.100.1.88:8765/"]
+    await notifier.send_alert(cross_vol_res)
+    c_vol = sent[1]
+    assert c_vol["schema"] == "2.0"
+    assert c_vol["header"]["template"] == "green"
+    assert "5m合计成交" in json.dumps(c_vol, ensure_ascii=False)
+    vol_charts = _find_elements(c_vol, "chart")
+    assert len(vol_charts) == 1
+    assert "放量倍数" in vol_charts[0]["chart_spec"]["title"]["text"]
+    assert vol_charts[0]["chart_spec"]["data"]["values"][0]["val"] == 3.2
+    assert _extract_button_urls(c_vol) == ["http://100.100.1.88:8765/"]
 
-    # HEALTH alert card
+    # 60s-triggered BUY fast resonance with tiny -0.05% 30s pullback picks +0.55% 60s instead of negative 30s
+    res_60s_pullback = group_fast_res.model_copy(
+        update={
+            "metrics": {
+                **group_fast_res.metrics,
+                "avg_pct_30s": -0.05,
+                "avg_pct_60s": 0.55,
+                "items": [
+                    {**group_fast_res.metrics["items"][0], "pct_30s": -0.05, "pct_60s": 0.55},
+                    {**group_fast_res.metrics["items"][1], "pct_30s": -0.04, "pct_60s": 0.50},
+                ],
+            }
+        }
+    )
+    await notifier.send_alert(res_60s_pullback)
+    c_pb = sent[2]
+    assert _find_elements(c_pb, "chart")[0]["chart_spec"]["data"]["values"][0]["val"] == 0.55
+    assert "+0.55%" in json.dumps(_find_elements(c_pb, "column_set")[0], ensure_ascii=False)
+
+    # HEALTH alert card (no jump button, orange template)
     health_alert = AlertRecord(
         ts="2026-12-25 10:30:00",
         trade_date="2026-12-25",
@@ -315,14 +345,38 @@ async def test_intraday_resonance_health_and_test_cards_v2(tmp_path: Path) -> No
         metrics={"degraded_code": "quote_degraded", "down_minutes": 5},
     )
     await notifier.send_alert(health_alert)
-    c_health = sent[2]
+    c_health = sent[3]
     assert c_health["schema"] == "2.0"
     assert c_health["header"]["template"] == "orange"
+    assert _extract_button_urls(c_health) == []
 
-    # Test card includes KPI column_set + native table + sample VChart + jump button
-    ok_test, err_test = await notifier.send_test_card()
-    assert ok_test is True and err_test == ""
-    c_test = sent[3]
+
+def test_api_feishu_test_endpoint_sends_card_v2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/feishu/test sends a complete Card 2.0 test card (KPI + table + VChart + jump button)."""
+    test_db = Database(tmp_path / "api_test_card.db")
+    test_db.set_config(
+        "feishu",
+        {
+            "app_id": "cli_api",
+            "app_secret": "sec_api_1234",
+            "receive_id": "ou_api",
+            "receive_id_type": "open_id",
+            "web_base_url": "http://100.100.1.88:8765",
+        },
+    )
+    sent: list[dict[str, Any]] = []
+    svc = SentinelService(test_db, transport=_capture_feishu_transport(sent))
+    monkeypatch.setattr(main_module, "db", test_db)
+    monkeypatch.setattr(main_module, "service", svc)
+    client = TestClient(main_module.app)
+
+    res = client.post("/api/feishu/test")
+    assert res.status_code == 200
+    assert res.json() == {"ok": True, "error": ""}
+    assert len(sent) == 1
+    c_test = sent[0]
     assert c_test["schema"] == "2.0"
     assert c_test["header"]["template"] == "blue"
     assert len(_find_elements(c_test, "column_set")) >= 1
