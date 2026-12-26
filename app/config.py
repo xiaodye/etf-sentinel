@@ -68,37 +68,41 @@ LEGACY_DEFAULT_WATCHLIST_CODES: tuple[str, ...] = (
 # 默认 24 只国家队核心宽基 ETF 监控池（23 只中央汇金投资/资产年报持仓实锤 + 588000 科创50龙头）
 DEFAULT_WATCHLIST: list[dict[str, Any]] = [
     # 沪深300（4只，绝对主力）
-    {"code": "510300", "name": "沪深300ETF华泰柏瑞", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.5},
-    {"code": "510310", "name": "沪深300ETF易方达", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.4},
-    {"code": "510330", "name": "沪深300ETF华夏", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.3},
-    {"code": "159919", "name": "沪深300ETF嘉实", "exchange": "SZ", "index_group": "HS300", "enabled": True, "weight": 1.3},
+    {"code": "510300", "name": "沪深300ETF华泰柏瑞", "exchange": "SH", "index_group": "HS300", "role": "leader", "enabled": True, "weight": 1.5},
+    {"code": "510310", "name": "沪深300ETF易方达", "exchange": "SH", "index_group": "HS300", "role": "secondary", "enabled": True, "weight": 1.4},
+    {"code": "510330", "name": "沪深300ETF华夏", "exchange": "SH", "index_group": "HS300", "role": "secondary", "enabled": True, "weight": 1.3},
+    {"code": "159919", "name": "沪深300ETF嘉实", "exchange": "SZ", "index_group": "HS300", "role": "secondary", "enabled": True, "weight": 1.3},
     # 上证50（2只）
-    {"code": "510050", "name": "上证50ETF华夏", "exchange": "SH", "index_group": "SSE50", "enabled": True, "weight": 1.4},
-    {"code": "510100", "name": "上证50ETF易方达", "exchange": "SH", "index_group": "SSE50", "enabled": True, "weight": 1.2},
+    {"code": "510050", "name": "上证50ETF华夏", "exchange": "SH", "index_group": "SSE50", "role": "leader", "enabled": True, "weight": 1.4},
+    {"code": "510100", "name": "上证50ETF易方达", "exchange": "SH", "index_group": "SSE50", "role": "secondary", "enabled": True, "weight": 1.2},
     # 中证500（3只）
-    {"code": "510500", "name": "中证500ETF南方", "exchange": "SH", "index_group": "CSI500", "enabled": True, "weight": 1.2},
-    {"code": "512500", "name": "中证500ETF华夏", "exchange": "SH", "index_group": "CSI500", "enabled": True, "weight": 1.1},
-    {"code": "159922", "name": "中证500ETF嘉实", "exchange": "SZ", "index_group": "CSI500", "enabled": True, "weight": 1.1},
+    {"code": "510500", "name": "中证500ETF南方", "exchange": "SH", "index_group": "CSI500", "role": "leader", "enabled": True, "weight": 1.2},
+    {"code": "512500", "name": "中证500ETF华夏", "exchange": "SH", "index_group": "CSI500", "role": "secondary", "enabled": True, "weight": 1.1},
+    {"code": "159922", "name": "中证500ETF嘉实", "exchange": "SZ", "index_group": "CSI500", "role": "secondary", "enabled": True, "weight": 1.1},
     # 中证1000（4只，小盘维稳四大金刚）
-    {"code": "512100", "name": "中证1000ETF南方", "exchange": "SH", "index_group": "CSI1000", "enabled": True, "weight": 1.2},
-    {"code": "159845", "name": "中证1000ETF华夏", "exchange": "SZ", "index_group": "CSI1000", "enabled": True, "weight": 1.1},
-    {"code": "560010", "name": "中证1000ETF广发", "exchange": "SH", "index_group": "CSI1000", "enabled": True, "weight": 1.1},
-    {"code": "159629", "name": "中证1000ETF富国", "exchange": "SZ", "index_group": "CSI1000", "enabled": True, "weight": 1.1},
+    {"code": "512100", "name": "中证1000ETF南方", "exchange": "SH", "index_group": "CSI1000", "role": "leader", "enabled": True, "weight": 1.2},
+    {"code": "159845", "name": "中证1000ETF华夏", "exchange": "SZ", "index_group": "CSI1000", "role": "secondary", "enabled": True, "weight": 1.1},
+    {"code": "560010", "name": "中证1000ETF广发", "exchange": "SH", "index_group": "CSI1000", "role": "secondary", "enabled": True, "weight": 1.1},
+    {"code": "159629", "name": "中证1000ETF富国", "exchange": "SZ", "index_group": "CSI1000", "role": "secondary", "enabled": True, "weight": 1.1},
     # 创业板（3只）
-    {"code": "159915", "name": "创业板ETF易方达", "exchange": "SZ", "index_group": "CHINEXT", "enabled": True, "weight": 1.2},
-    {"code": "159952", "name": "创业板ETF广发", "exchange": "SZ", "index_group": "CHINEXT", "enabled": True, "weight": 1.0},
-    {"code": "159977", "name": "创业板ETF天弘", "exchange": "SZ", "index_group": "CHINEXT", "enabled": True, "weight": 1.0},
+    {"code": "159915", "name": "创业板ETF易方达", "exchange": "SZ", "index_group": "CHINEXT", "role": "leader", "enabled": True, "weight": 1.2},
+    {"code": "159952", "name": "创业板ETF广发", "exchange": "SZ", "index_group": "CHINEXT", "role": "secondary", "enabled": True, "weight": 1.0},
+    {"code": "159977", "name": "创业板ETF天弘", "exchange": "SZ", "index_group": "CHINEXT", "role": "secondary", "enabled": True, "weight": 1.0},
     # 科创50（3只：汇金重仓 588080/588050 + 龙头 588000）
-    {"code": "588080", "name": "科创50ETF易方达", "exchange": "SH", "index_group": "STAR50", "enabled": True, "weight": 1.2},
-    {"code": "588000", "name": "科创50ETF华夏", "exchange": "SH", "index_group": "STAR50", "enabled": True, "weight": 1.1},
-    {"code": "588050", "name": "科创50ETF工银", "exchange": "SH", "index_group": "STAR50", "enabled": True, "weight": 1.0},
-    # 其他宽基 / 战略指数（5只）
-    {"code": "159901", "name": "深证100ETF易方达", "exchange": "SZ", "index_group": "SZ100", "enabled": True, "weight": 1.0},
-    {"code": "510180", "name": "上证180ETF华安", "exchange": "SH", "index_group": "SSE180", "enabled": True, "weight": 1.0},
-    {"code": "510230", "name": "上证180金融ETF国泰", "exchange": "SH", "index_group": "SSE180FIN", "enabled": True, "weight": 1.0},
-    {"code": "515800", "name": "中证800ETF汇添富", "exchange": "SH", "index_group": "CSI800", "enabled": True, "weight": 1.0},
-    {"code": "560050", "name": "中国A50ETF汇添富", "exchange": "SH", "index_group": "MSCIA50", "enabled": True, "weight": 1.0},
+    {"code": "588080", "name": "科创50ETF易方达", "exchange": "SH", "index_group": "STAR50", "role": "secondary", "enabled": True, "weight": 1.2},
+    {"code": "588000", "name": "科创50ETF华夏", "exchange": "SH", "index_group": "STAR50", "role": "leader", "enabled": True, "weight": 1.1},
+    {"code": "588050", "name": "科创50ETF工银", "exchange": "SH", "index_group": "STAR50", "role": "secondary", "enabled": True, "weight": 1.0},
+    # 其他宽基 / 战略指数（5只，单标战略宽基组均标为 secondary）
+    {"code": "159901", "name": "深证100ETF易方达", "exchange": "SZ", "index_group": "SZ100", "role": "secondary", "enabled": True, "weight": 1.0},
+    {"code": "510180", "name": "上证180ETF华安", "exchange": "SH", "index_group": "SSE180", "role": "secondary", "enabled": True, "weight": 1.0},
+    {"code": "510230", "name": "上证180金融ETF国泰", "exchange": "SH", "index_group": "SSE180FIN", "role": "secondary", "enabled": True, "weight": 1.0},
+    {"code": "515800", "name": "中证800ETF汇添富", "exchange": "SH", "index_group": "CSI800", "role": "secondary", "enabled": True, "weight": 1.0},
+    {"code": "560050", "name": "中国A50ETF汇添富", "exchange": "SH", "index_group": "MSCIA50", "role": "secondary", "enabled": True, "weight": 1.0},
 ]
+
+DEFAULT_WATCHLIST_ROLES: dict[str, str] = {
+    item["code"]: str(item["role"]) for item in DEFAULT_WATCHLIST
+}
 
 # 大盘低波宽基分组（极速急拉/急跌采用更敏锐阈值；其余分组归入高弹性档）
 LARGE_CAP_GROUPS: frozenset[str] = frozenset(
@@ -142,8 +146,8 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     # 防刷屏冷却期（分钟，按买卖方向隔离）
     "warn_cooldown_min": 10,
     "strong_cooldown_min": 5,
-    # 基线回看交易天数
-    "baseline_days": 10,
+    # 基线回看交易天数（中位数健壮基线，可配置范围 5–30）
+    "baseline_days": 15,
     # 推送总开关
     "enable_warn_push": True,
     "enable_strong_push": True,

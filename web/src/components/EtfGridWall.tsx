@@ -13,6 +13,7 @@ import {
   describeVolRatio5m,
   fmtSigned,
   formatAlertBadge,
+  getEffectivePremium,
   getSignalVisualStyle,
 } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
@@ -45,7 +46,7 @@ const SORT_OPTIONS: Array<{ id: SortKey; label: string }> = [
   { id: "vol_ratio_5m", label: "按 5m 量比降序" },
   { id: "amount", label: "按全天成交额" },
   { id: "pct_chg", label: "按涨跌幅排序" },
-  { id: "rel_premium_pct", label: "按相对溢价排序" },
+  { id: "rel_premium_pct", label: "按真IOPV折溢价" },
 ];
 
 export function EtfGridWall({
@@ -94,6 +95,11 @@ export function EtfGridWall({
           : quotes.filter((q) => q.index_group === selectedGroup);
 
     if (sortBy === "default") return base;
+    if (sortBy === "rel_premium_pct") {
+      return [...base].sort(
+        (a, b) => getEffectivePremium(b).value - getEffectivePremium(a).value
+      );
+    }
     return [...base].sort((a, b) => Number(b[sortBy] || 0) - Number(a[sortBy] || 0));
   }, [quotes, selectedGroup, sortBy]);
 
@@ -146,7 +152,7 @@ export function EtfGridWall({
 
           <span className="hidden 2xl:inline text-xs text-muted">
             {period === "intraday"
-              ? `${sampleDate ? `${sampleDate} · ` : ""}上窗格 价格/VWAP/昨收 · 下窗格 成交额/≥3x金色爆量/10日基线`
+              ? `${sampleDate ? `${sampleDate} · ` : ""}上窗格 价格/VWAP/昨收 · 下窗格 成交额/≥3x金色爆量/15日中位基线`
               : period === "1d" && dailySubPane === "net_flow"
                 ? "前复权日K · MA5/10/20/60 · 下窗格 交易所官方每日净申赎(亿元)"
                 : "前复权 K 线 · 橙 MA5 / 灰 MA10 / 浅灰 MA20 / 蓝 MA60"}
@@ -225,8 +231,13 @@ export function EtfGridWall({
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
             const vr = describeVolRatio5m(q);
+            const prem = getEffectivePremium(q);
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
+            const displayVwap =
+              q.vwap && q.vwap > 0
+                ? q.vwap
+                : intradayMap[q.code]?.bars?.slice(-1)[0]?.vwap || q.price;
 
             const borderCls =
               q.signal_level === "NORMAL"
@@ -240,13 +251,18 @@ export function EtfGridWall({
               >
                 <Card.Header className="flex flex-row items-start justify-between gap-2 px-4 pb-2 pt-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span className="font-mono text-sm font-semibold text-foreground">
                         {q.code}
                       </span>
                       <span className="font-mono text-xs text-muted">
                         {q.index_group} · {q.exchange}
                       </span>
+                      {q.role === "secondary" && (
+                        <span className="rounded bg-surface-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                          汇金次龙头
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-muted">{q.name}</p>
                   </div>
@@ -283,12 +299,21 @@ export function EtfGridWall({
                         {fmtSigned(q.pct_chg, 2, "%")}
                       </span>
                     </div>
-                    <div className="text-xs text-muted">
-                      相对基准{" "}
+                    <div
+                      className="flex items-center gap-1 text-xs text-muted"
+                      title={
+                        prem.isIopv
+                          ? `交易所实时 IOPV ${q.iopv?.toFixed(4) ?? "--"} · 60s跃迁 ${fmtSigned(q.delta_prem_60s, 2, "%")}`
+                          : `代理口径（相对基准指数溢价） · 60s跃迁 ${fmtSigned(q.delta_prem_60s, 2, "%")}`
+                      }
+                    >
+                      <span className="rounded border border-border px-1 py-0 text-[10px] font-mono">
+                        {prem.sourceLabel}
+                      </span>
                       <span
-                        className={`font-mono font-medium ${ashareTextClass(q.rel_premium_pct)}`}
+                        className={`font-mono font-medium ${ashareTextClass(prem.value)}`}
                       >
-                        {fmtSigned(q.rel_premium_pct, 2, "%")}
+                        {fmtSigned(prem.value, 2, "%")}
                       </span>
                     </div>
                   </div>
@@ -304,13 +329,16 @@ export function EtfGridWall({
                   ) : (
                     <div className="flex items-center justify-between font-mono text-xs tabular-nums text-muted">
                       <span>
-                        均价{" "}
+                        VWAP{" "}
                         <span className="text-[#d97706] dark:text-[#e5a93c]">
-                          {intradayMap[q.code]?.bars?.slice(-1)[0]?.vwap?.toFixed(3) ||
-                            q.price.toFixed(3)}
+                          {displayVwap.toFixed(3)}
                         </span>
                       </span>
-                      <span>昨收 {q.pre_close.toFixed(3)}</span>
+                      <span>
+                        {q.iopv && q.iopv > 0
+                          ? `IOPV ${q.iopv.toFixed(4)}`
+                          : `昨收 ${q.pre_close.toFixed(3)}`}
+                      </span>
                     </div>
                   )}
 
@@ -382,7 +410,7 @@ export function EtfGridWall({
                   <th className="px-3 py-2.5 font-medium">分组</th>
                   <th className="px-3 py-2.5 text-right font-medium">现价</th>
                   <th className="px-3 py-2.5 text-right font-medium">涨跌幅</th>
-                  <th className="px-3 py-2.5 text-right font-medium">相对溢价</th>
+                  <th className="px-3 py-2.5 text-right font-medium">折溢价(IOPV)</th>
                   <th className="px-3 py-2.5 text-right font-medium">5m成交(万)</th>
                   <th className="px-3 py-2.5 text-right font-medium">5m量比</th>
                   <th className="px-3 py-2.5 text-right font-medium">全天成交(亿)</th>
@@ -401,6 +429,7 @@ export function EtfGridWall({
                   filteredQuotes.map((q) => {
                     const amtYi = (q.amount || 0) / 1e8;
                     const vr = describeVolRatio5m(q);
+                    const prem = getEffectivePremium(q);
                     return (
                       <tr
                         key={q.code}
@@ -413,6 +442,11 @@ export function EtfGridWall({
                               {q.code}
                             </span>
                             <span className="text-muted">{q.name}</span>
+                            {q.role === "secondary" && (
+                              <span className="rounded bg-surface-secondary px-1 py-0.5 text-[10px] text-muted">
+                                次龙头
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-2.5 font-mono text-muted">{q.index_group}</td>
@@ -425,9 +459,11 @@ export function EtfGridWall({
                           {fmtSigned(q.pct_chg, 2, "%")}
                         </td>
                         <td
-                          className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(q.rel_premium_pct)}`}
+                          className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(prem.value)}`}
+                          title={prem.isIopv ? `IOPV ${q.iopv?.toFixed(4) ?? "--"}` : "代理口径"}
                         >
-                          {fmtSigned(q.rel_premium_pct, 2, "%")}
+                          <span>{fmtSigned(prem.value, 2, "%")}</span>
+                          <span className="ml-1 text-[10px] text-muted">{prem.sourceLabel}</span>
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           {q.amount_5m_wan.toFixed(0)}

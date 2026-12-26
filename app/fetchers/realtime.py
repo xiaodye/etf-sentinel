@@ -98,6 +98,8 @@ async def fetch_tencent_batch(
         high = _safe_float(parts[33])
         low = _safe_float(parts[34])
         amount = parse_tencent_qt_amount_yuan(parts)
+        vwap_raw = _safe_float(parts[51]) if len(parts) > 51 else 0.0
+        iopv_raw = _safe_float(parts[78]) if len(parts) > 78 else 0.0
 
         parsed = {
             "code": code,
@@ -114,6 +116,8 @@ async def fetch_tencent_batch(
             "inner_vol": inner_vol,
             "bid5_amount_wan": round(bid5_wan, 2),
             "ask5_amount_wan": round(ask5_wan, 2),
+            "vwap": vwap_raw if vwap_raw > 0 else None,
+            "iopv": iopv_raw if iopv_raw > 0 else None,
         }
         if mc in watch_mc_map:
             etf_map[watch_mc_map[mc]] = parsed
@@ -237,7 +241,20 @@ async def fetch_realtime_quotes(
         )
         bench_pct = float(bench.get("pct_chg", 0.0))
         pct_chg = float(primary.get("pct_chg", 0.0))
+        price = float(primary.get("price", 0.0))
         rel_prem = round(pct_chg - bench_pct, 3) if bench else 0.0
+
+        raw_iopv = primary.get("iopv") if is_tencent else None
+        raw_vwap = primary.get("vwap") if is_tencent else None
+        vwap_val = float(raw_vwap) if (raw_vwap is not None and float(raw_vwap) > 0) else None
+        if raw_iopv is not None and float(raw_iopv) > 0 and price > 0:
+            iopv_val: float | None = float(raw_iopv)
+            iopv_prem: float | None = round((price - iopv_val) / iopv_val * 100.0, 3)
+            premium_source = "iopv"
+        else:
+            iopv_val = None
+            iopv_prem = None
+            premium_source = "index_proxy"
 
         quotes.append(
             RealtimeQuote(
@@ -245,7 +262,8 @@ async def fetch_realtime_quotes(
                 name=item.name or primary.get("name", item.code),
                 exchange=item.exchange,
                 index_group=item.index_group,
-                price=float(primary.get("price", 0.0)),
+                role=item.role,
+                price=price,
                 pre_close=float(primary.get("pre_close", 0.0)),
                 open_price=float(primary.get("open_price", 0.0)),
                 high=float(primary.get("high", 0.0)),
@@ -259,6 +277,10 @@ async def fetch_realtime_quotes(
                 ask5_amount_wan=float(primary.get("ask5_amount_wan", 0.0)),
                 benchmark_pct=bench_pct,
                 rel_premium_pct=rel_prem,
+                iopv=iopv_val,
+                iopv_premium_pct=iopv_prem,
+                vwap=vwap_val,
+                premium_source=premium_source,  # type: ignore[arg-type]
                 quote_source=active_source,  # type: ignore[arg-type]
                 source=active_source,
                 timestamp=ts_str,

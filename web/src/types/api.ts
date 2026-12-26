@@ -33,6 +33,8 @@ export interface BenchmarkQuote {
 }
 
 export type PrimaryQuoteSource = "tencent" | "sina";
+export type WatchlistRole = "leader" | "secondary";
+export type PremiumSource = "iopv" | "index_proxy";
 
 export interface GroupSummary {
   group: string;
@@ -43,6 +45,10 @@ export interface GroupSummary {
   active_strong: number;
   total_amount_yi: number;
   avg_rel_premium_pct: number;
+  avg_iopv_premium_pct?: number;
+  avg_iopv_premium_source?: PremiumSource;
+  base_secondary_share?: number | null;
+  secondary_share_surge?: number | null;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
@@ -51,6 +57,7 @@ export interface RealtimeQuote {
   name: string;
   exchange: "SH" | "SZ";
   index_group: string;
+  role?: WatchlistRole;
   price: number;
   pre_close: number;
   open_price: number;
@@ -65,11 +72,17 @@ export interface RealtimeQuote {
   ask5_amount_wan: number;
   benchmark_pct: number;
   rel_premium_pct: number;
+  iopv?: number | null;
+  iopv_premium_pct?: number | null;
+  vwap?: number | null;
+  premium_source?: PremiumSource;
+  effective_premium_pct?: number;
   quote_source?: PrimaryQuoteSource;
   source: string;
   timestamp: string;
   pct_30s?: number;
   pct_60s?: number;
+  delta_prem_60s?: number;
   amount_30s_wan?: number;
   vol_ratio_30s?: number;
   amount_1m_wan: number;
@@ -236,6 +249,7 @@ export interface WatchlistConfigItem {
   name: string;
   exchange: "SH" | "SZ";
   index_group: string;
+  role?: WatchlistRole;
   enabled: boolean;
   weight: number;
 }

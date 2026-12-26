@@ -57,7 +57,7 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
       { key: "resonance_window_sec", label: "放量共振窗口 (秒)", step: "10" },
       { key: "same_group_resonance_count", label: "同指数共振只数", step: "1" },
       { key: "cross_group_resonance_count", label: "跨指数共振只数", step: "1" },
-      { key: "baseline_days", label: "基线回看交易天数", step: "1" },
+      { key: "baseline_days", label: "中位数基线天数 (5-30)", step: "1" },
     ],
   },
   {

@@ -13,6 +13,7 @@ import {
   ashareTextClass,
   describeVolRatio5m,
   fmtSigned,
+  getEffectivePremium,
 } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
@@ -69,19 +70,27 @@ export function ChartDetailModal({
 
   const amtYi = (quote.amount || 0) / 1e8;
   const vr = describeVolRatio5m(quote);
+  const prem = getEffectivePremium(quote);
+  const deltaPrem = Number(quote.delta_prem_60s || 0);
 
   const stats = [
     {
       label: "现价 / 涨跌幅",
       val: `${quote.price.toFixed(3)} (${fmtSigned(quote.pct_chg, 2, "%")})`,
       cls: ashareTextClass(quote.pct_chg),
-      title: "",
+      title: quote.vwap && quote.vwap > 0 ? `当日均价 VWAP ${quote.vwap.toFixed(4)}` : "",
     },
     {
-      label: "相对基准指数溢价",
-      val: fmtSigned(quote.rel_premium_pct, 2, "%"),
-      cls: ashareTextClass(quote.rel_premium_pct),
-      title: "",
+      label: prem.isIopv ? "真 IOPV / 折溢价" : "代理折溢价（相对指数）",
+      val:
+        prem.isIopv && quote.iopv
+          ? `${quote.iopv.toFixed(4)} (${fmtSigned(prem.value, 2, "%")})`
+          : `${fmtSigned(prem.value, 2, "%")}${deltaPrem !== 0 ? ` (Δ60s ${fmtSigned(deltaPrem, 2, "%")})` : ""}`,
+      cls: ashareTextClass(prem.value),
+      title:
+        prem.isIopv && quote.iopv
+          ? `交易所实时参考净值 IOPV ${quote.iopv.toFixed(4)} · 60s跃迁 ${fmtSigned(deltaPrem, 2, "%")}`
+          : "当前无实时 IOPV，自动回退至相对基准指数涨跌幅差",
     },
     {
       label: "5m 量比 / 成交",
@@ -170,7 +179,7 @@ export function ChartDetailModal({
           <Modal.Footer className="flex items-center justify-between border-t border-border px-6 py-3">
             <span className="text-xs text-muted">
               {modalPeriod === "intraday"
-                ? "分时模式下支持滚轮与底部滑块缩放区间 · 上窗格价格/VWAP · 下窗格成交额/≥3x金色爆量/10日基线"
+                ? "分时模式下支持滚轮与底部滑块缩放区间 · 上窗格价格/VWAP · 下窗格成交额/≥3x金色爆量/15日中位基线"
                 : "前复权 K 线支持鼠标滚轮与底部滑块缩放历史区间 · MA5/10/20/60 均线"}
             </span>
             <Button

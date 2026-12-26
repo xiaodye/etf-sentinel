@@ -28,7 +28,7 @@ from app.engine.reports import (
     format_szse_dropped_detail,
 )
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
-from app.fetchers.realtime import fetch_realtime_quotes
+from app.fetchers.providers import FreeQuoteProvider, QuoteProvider
 from app.fetchers.shares import sync_official_shares
 from app.models import AlertRecord, DegradedItem, WatchlistItem
 from app.notifier.feishu import FeishuNotifier
@@ -172,9 +172,11 @@ class SentinelService:
         self,
         db: Database,
         transport: httpx.AsyncBaseTransport | None = None,
+        quote_provider: QuoteProvider | None = None,
     ) -> None:
         self.db = db
         self._transport = transport
+        self.quote_provider: QuoteProvider = quote_provider or FreeQuoteProvider()
         self.detector = AnomalyDetector(db)
         self.notifier = FeishuNotifier(
             db, transport=transport, client_getter=self.get_http_client
@@ -318,6 +320,10 @@ class SentinelService:
                     "active_strong": 0,
                     "total_amount_yi": 0.0,
                     "avg_rel_premium_pct": 0.0,
+                    "avg_iopv_premium_pct": 0.0,
+                    "avg_iopv_premium_source": "index_proxy",
+                    "base_secondary_share": None,
+                    "secondary_share_surge": None,
                     "direction_bias": "NEUTRAL",
                 },
             )
@@ -325,7 +331,9 @@ class SentinelService:
                 g,
                 {
                     "prem_sum": 0.0,
+                    "eff_prem_sum": 0.0,
                     "valid_prem_count": 0,
+                    "iopv_count": 0,
                     "strong_buy": 0,
                     "strong_sell": 0,
                     "warn_buy": 0,
@@ -336,7 +344,14 @@ class SentinelService:
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
             if float(q.get("price") or 0.0) > 0.0:
                 meta["prem_sum"] += float(q.get("rel_premium_pct") or 0.0)
+                meta["eff_prem_sum"] += float(
+                    q.get("effective_premium_pct")
+                    if q.get("effective_premium_pct") is not None
+                    else (q.get("rel_premium_pct") or 0.0)
+                )
                 meta["valid_prem_count"] += 1
+                if q.get("premium_source") == "iopv":
+                    meta["iopv_count"] += 1
             sig_lvl = q.get("signal_level")
             sig_dir = q.get("signal_direction")
             if sig_lvl == "STRONG":
@@ -358,6 +373,15 @@ class SentinelService:
             entry["avg_rel_premium_pct"] = (
                 round(meta["prem_sum"] / valid_cnt, 2) if valid_cnt > 0 else 0.0
             )
+            entry["avg_iopv_premium_pct"] = (
+                round(meta["eff_prem_sum"] / valid_cnt, 2) if valid_cnt > 0 else 0.0
+            )
+            entry["avg_iopv_premium_source"] = (
+                "iopv" if meta["iopv_count"] > 0 else "index_proxy"
+            )
+            gm = self.detector.latest_group_metrics.get(g) or {}
+            entry["base_secondary_share"] = gm.get("base_secondary_share")
+            entry["secondary_share_surge"] = gm.get("secondary_share_surge")
             strong_net = meta["strong_buy"] - meta["strong_sell"]
             warn_net = meta["warn_buy"] - meta["warn_sell"]
             if strong_net > 0:
@@ -493,7 +517,7 @@ class SentinelService:
     ) -> list[AlertRecord]:
         now = now or now_cn()
         wl = self.get_watchlist_models()
-        quotes, benchmarks, source = await fetch_realtime_quotes(
+        quotes, benchmarks, source = await self.quote_provider.fetch_quotes(
             wl, client=self.get_http_client()
         )
         alerts = self.detector.process_quotes(
