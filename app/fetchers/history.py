@@ -8,8 +8,6 @@ import httpx
 from app.config import BENCHMARK_INDICES
 from app.db import Database
 from app.fetchers._sources import (
-    SINA_KLINE_HEADERS,
-    SINA_KLINE_URL,
     TENCENT_5DAY_MINUTE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
@@ -17,8 +15,8 @@ from app.fetchers._sources import (
     DailyKlineRow,
     KlineBar,
     MinuteBarRow,
+    fetch_sina_kline_bars,
     managed_http_client,
-    parse_sina_kline_rows,
     parse_tencent_kline_rows,
     parse_tencent_prec,
 )
@@ -175,18 +173,9 @@ async def fetch_daily_klines(
         )
 
     try:
-        resp = await client.get(
-            SINA_KLINE_URL,
-            params={"symbol": market_code, "scale": "240", "ma": "no", "datalen": str(limit)},
-            headers=SINA_KLINE_HEADERS,
-            timeout=6.0,
-        )
-        resp.raise_for_status()
-        raw_rows = resp.json()
-        if isinstance(raw_rows, list) and raw_rows:
-            parsed_sina = parse_sina_kline_rows(raw_rows)
-            if parsed_sina:
-                return _bars_to_daily_rows(parsed_sina)
+        parsed_sina = await fetch_sina_kline_bars(client, market_code, scale="240", limit=limit)
+        if parsed_sina:
+            return _bars_to_daily_rows(parsed_sina)
     except Exception as e:
         logger.warning("Sina daily klines fallback failed for %s: %s", market_code, e)
 

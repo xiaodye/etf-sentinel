@@ -325,6 +325,7 @@ class SentinelService:
                 g,
                 {
                     "prem_sum": 0.0,
+                    "valid_prem_count": 0,
                     "strong_buy": 0,
                     "strong_sell": 0,
                     "warn_buy": 0,
@@ -333,7 +334,9 @@ class SentinelService:
             )
             entry["etf_count"] += 1
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
-            meta["prem_sum"] += float(q.get("rel_premium_pct") or 0.0)
+            if float(q.get("price") or 0.0) > 0.0:
+                meta["prem_sum"] += float(q.get("rel_premium_pct") or 0.0)
+                meta["valid_prem_count"] += 1
             sig_lvl = q.get("signal_level")
             sig_dir = q.get("signal_direction")
             if sig_lvl == "STRONG":
@@ -351,8 +354,10 @@ class SentinelService:
 
         for g, entry in groups.items():
             meta = group_meta[g]
-            cnt = entry["etf_count"]
-            entry["avg_rel_premium_pct"] = round(meta["prem_sum"] / cnt, 2) if cnt > 0 else 0.0
+            valid_cnt = meta["valid_prem_count"]
+            entry["avg_rel_premium_pct"] = (
+                round(meta["prem_sum"] / valid_cnt, 2) if valid_cnt > 0 else 0.0
+            )
             strong_net = meta["strong_buy"] - meta["strong_sell"]
             warn_net = meta["warn_buy"] - meta["warn_sell"]
             if strong_net > 0:

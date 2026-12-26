@@ -277,7 +277,7 @@ def test_four_factor_direction_and_group_summary_aggregation_without_main_flow(t
     card_text = json.dumps(FeishuNotifier.build_alert_card(alerts[0]), ensure_ascii=False)
     assert "主力" not in card_text
 
-    # Group summary computes avg_rel_premium_pct and aggregates direction_bias from active alerts
+    # Group summary computes avg_rel_premium_pct (excluding zero-price quotes) and aggregates direction_bias
     det.latest_quotes = [
         RealtimeQuote(
             code="510300",
@@ -300,6 +300,17 @@ def test_four_factor_direction_and_group_summary_aggregation_without_main_flow(t
             rel_premium_pct=0.16,
             signal_level="WARN",
             signal_direction="SELL",
+        ),
+        RealtimeQuote(
+            code="510330",
+            name="沪深300ETF华夏",
+            exchange="SH",
+            index_group="HS300",
+            price=0.0,
+            amount=0.0,
+            rel_premium_pct=0.0,
+            signal_level="NORMAL",
+            signal_direction="NEUTRAL",
         ),
     ]
     snap = svc.build_live_snapshot()

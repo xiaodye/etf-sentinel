@@ -202,3 +202,25 @@ def parse_sina_kline_rows(rows: list[dict[str, Any]]) -> list[KlineBar]:
         )
         prev_close = close_p
     return bars
+
+
+async def fetch_sina_kline_bars(
+    client: httpx.AsyncClient, market_code: str, scale: str, limit: int
+) -> list[KlineBar]:
+    """拉取并解析新浪 K 线冷备数据（统一服务多周期 K 线与不复权日线）"""
+    resp = await client.get(
+        SINA_KLINE_URL,
+        params={
+            "symbol": market_code,
+            "scale": scale,
+            "ma": "no",
+            "datalen": str(limit),
+        },
+        headers=SINA_KLINE_HEADERS,
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, list):
+        return []
+    return parse_sina_kline_rows(payload)

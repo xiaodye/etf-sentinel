@@ -45,18 +45,13 @@ def _build_symbol_maps(
     return all_codes, watch_mc_map, bench_lookup
 
 
-def _safe_optional_float(v: Any) -> float | None:
+def _safe_float(v: Any, default: float = 0.0) -> float:
     if v is None or v == "-" or v == "":
-        return None
+        return default
     try:
         return float(v)
     except (TypeError, ValueError):
-        return None
-
-
-def _safe_float(v: Any, default: float = 0.0) -> float:
-    parsed = _safe_optional_float(v)
-    return default if parsed is None else parsed
+        return default
 
 
 async def fetch_tencent_batch(
@@ -215,24 +210,24 @@ async def fetch_realtime_quotes(
 
     if tx_etfs:
         active_source = "tencent"
+        primary_etfs = tx_etfs
         benchmarks = tx_bench
     elif sina_etfs:
         active_source = "sina"
+        primary_etfs = sina_etfs
         benchmarks = sina_bench
     else:
         if sina_err is not None:
             raise RuntimeError("全部免费行情源拉取失败") from sina_err
         raise RuntimeError("全部免费行情源拉取失败（返回空行情）")
 
+    is_tencent = active_source == "tencent"
     ts_str = now_cn().strftime("%Y-%m-%d %H:%M:%S")
     quotes: list[RealtimeQuote] = []
     for item in enabled:
-        tx = tx_etfs.get(item.code)
-        sn = sina_etfs.get(item.code)
-        primary = tx or sn
+        primary = primary_etfs.get(item.code)
         if not primary:
             continue
-        q_source = "tencent" if tx is not None else "sina"
 
         bench_cfg = BENCHMARK_INDICES.get(item.index_group, {})
         bench = benchmarks.get(item.index_group) or (
@@ -258,13 +253,13 @@ async def fetch_realtime_quotes(
                 pct_chg=pct_chg,
                 volume=float(primary.get("volume", 0.0)),
                 amount=float(primary.get("amount", 0.0)),
-                outer_vol=float(tx["outer_vol"]) if tx is not None else None,
-                inner_vol=float(tx["inner_vol"]) if tx is not None else None,
+                outer_vol=float(primary["outer_vol"]) if is_tencent else None,
+                inner_vol=float(primary["inner_vol"]) if is_tencent else None,
                 bid5_amount_wan=float(primary.get("bid5_amount_wan", 0.0)),
                 ask5_amount_wan=float(primary.get("ask5_amount_wan", 0.0)),
                 benchmark_pct=bench_pct,
                 rel_premium_pct=rel_prem,
-                quote_source=q_source,  # type: ignore[arg-type]
+                quote_source=active_source,  # type: ignore[arg-type]
                 source=active_source,
                 timestamp=ts_str,
             )

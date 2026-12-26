@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { GroupSummary } from "../types/api";
+import type { GroupSummary, RealtimeQuote } from "../types/api";
 import {
   ashareTextClass,
   fmtSigned,
@@ -13,16 +13,21 @@ import {
 
 interface ResonanceStripProps {
   groups: GroupSummary[];
+  quotes?: RealtimeQuote[];
   selectedGroup: string;
   onSelectGroup: (grp: string) => void;
 }
 
 export function ResonanceStrip({
   groups,
+  quotes = [],
   selectedGroup,
   onSelectGroup,
 }: ResonanceStripProps) {
-  const displayGroups = useMemo(() => aggregateDisplayGroups(groups), [groups]);
+  const displayGroups = useMemo(
+    () => aggregateDisplayGroups(groups, quotes),
+    [groups, quotes]
+  );
 
   if (!displayGroups.length) return null;
 
@@ -82,10 +87,11 @@ export function ResonanceStrip({
               <span className="font-mono text-muted">
                 {g.total_amount_yi.toFixed(2)}亿
               </span>
-              <span
-                className={`font-mono font-medium ${ashareTextClass(g.avg_rel_premium_pct)}`}
-              >
-                {fmtSigned(g.avg_rel_premium_pct, 2, "%")}
+              <span className="inline-flex items-baseline gap-1 font-mono font-medium">
+                <span className="font-sans text-[11px] font-normal text-muted">溢价</span>
+                <span className={ashareTextClass(g.avg_rel_premium_pct)}>
+                  {fmtSigned(g.avg_rel_premium_pct, 2, "%")}
+                </span>
               </span>
             </div>
           </button>

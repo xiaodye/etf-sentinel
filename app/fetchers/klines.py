@@ -10,12 +10,11 @@ import httpx
 from app.calendar_cn import is_trading_time
 from app.db import Database
 from app.fetchers._sources import (
-    SINA_KLINE_HEADERS,
-    SINA_KLINE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
     TENCENT_MKLINE_URL,
     KlineBar,
+    fetch_sina_kline_bars,
     managed_http_client,
     parse_sina_kline_rows as _parse_sina_kline_rows,
     parse_tencent_kline_rows as _parse_tencent_kline_rows,
@@ -136,22 +135,7 @@ async def _fetch_sina_klines(
     scale = PERIOD_TO_SINA_SCALE.get(period)
     if not scale:
         return []
-    resp = await client.get(
-        SINA_KLINE_URL,
-        params={
-            "symbol": item.market_code,
-            "scale": scale,
-            "ma": "no",
-            "datalen": str(limit),
-        },
-        headers=SINA_KLINE_HEADERS,
-        timeout=6.0,
-    )
-    resp.raise_for_status()
-    payload = resp.json()
-    if not isinstance(payload, list):
-        return []
-    return _parse_sina_kline_rows(payload)
+    return await fetch_sina_kline_bars(client, item.market_code, scale=scale, limit=limit)
 
 
 def compute_ma_series(bars: list[KlineBar], windows: tuple[int, ...] = (5, 10, 20, 60)) -> None:
