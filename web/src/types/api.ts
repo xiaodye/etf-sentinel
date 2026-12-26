@@ -37,6 +37,12 @@ export type PrimaryQuoteSource = "tencent" | "sina";
 export type WatchlistRole = "leader" | "secondary";
 export type PremiumSource = "iopv" | "index_proxy";
 export type FuturesCausality = "ETF_LED" | "FUTURES_LED" | "SYNC" | "UNAVAILABLE";
+export type ActionPattern =
+  | "SWEEP_BUY"
+  | "SUPPORT_ABSORB"
+  | "DUMP_SELL"
+  | "CAP_PRESSURE"
+  | "DIVERGENCE";
 
 export interface FuturesQuote {
   symbol: string;
@@ -68,6 +74,7 @@ export interface GroupSummary {
   base_secondary_share?: number | null;
   secondary_share_surge?: number | null;
   futures_causality?: FuturesCausality;
+  dominant_pattern?: ActionPattern | null;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
@@ -110,6 +117,10 @@ export interface RealtimeQuote {
   vol_ratio_5m: number;
   baseline_days_count?: number;
   outer_inner_delta_5m: number | null;
+  ofi_60s?: number | null;
+  ofi_300s?: number | null;
+  action_pattern?: ActionPattern | null;
+  confidence_score?: number;
   signal_level: "NORMAL" | "WARN" | "STRONG";
   signal_direction: "BUY" | "SELL" | "NEUTRAL";
 }
@@ -296,6 +307,11 @@ export interface ThresholdsConfig {
   min_amount_5m_wan: number;
   strong_amount_5m_wan: number;
   min_amount_1m_wan: number;
+  secondary_min_amount_5m_wan: number;
+  secondary_strong_amount_5m_wan: number;
+  secondary_min_amount_1m_wan: number;
+  nt_warn_score: number;
+  nt_strong_score: number;
   premium_threshold_pct: number;
   resonance_window_sec: number;
   same_group_resonance_count: number;
@@ -305,6 +321,8 @@ export interface ThresholdsConfig {
   warn_cooldown_min: number;
   strong_cooldown_min: number;
   baseline_days: number;
+  enable_nt_strong_push: boolean;
+  enable_nt_warn_push: boolean;
   enable_warn_push: boolean;
   enable_strong_push: boolean;
   enable_close_report: boolean;

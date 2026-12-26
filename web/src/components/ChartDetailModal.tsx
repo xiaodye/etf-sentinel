@@ -13,6 +13,7 @@ import {
   ashareTextClass,
   describeVolRatio5m,
   fmtSigned,
+  formatActionPattern,
   getEffectivePremium,
 } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
@@ -72,6 +73,9 @@ export function ChartDetailModal({
   const vr = describeVolRatio5m(quote);
   const prem = getEffectivePremium(quote);
   const deltaPrem = Number(quote.delta_prem_60s || 0);
+  const effOfi = quote.ofi_60s ?? quote.ofi_300s ?? null;
+  const patLabel = formatActionPattern(quote.action_pattern);
+  const score = Number(quote.confidence_score || 0);
 
   const stats = [
     {
@@ -99,16 +103,16 @@ export function ChartDetailModal({
       title: vr.title,
     },
     {
-      label: "全天累计成交",
-      val: `${amtYi.toFixed(2)} 亿元`,
-      cls: "",
-      title: "",
+      label: "主动订单流 OFI / 置信度",
+      val: `${effOfi !== null ? fmtSigned(effOfi, 2) : "--"}${score > 0 ? ` · ${score}分` : ""}`,
+      cls: effOfi !== null ? ashareTextClass(effOfi) : "",
+      title: patLabel ? `行为形态：${patLabel} · 60s/5m 归一化主动买卖净占比` : "60s/5m 归一化主动买卖净占比",
     },
     {
       label: "五档委买 / 委卖",
       val: `${quote.bid5_amount_wan.toFixed(0)}万 / ${quote.ask5_amount_wan.toFixed(0)}万`,
       cls: "",
-      title: "",
+      title: `全天累计成交 ${amtYi.toFixed(2)} 亿元`,
     },
   ];
 
@@ -133,6 +137,12 @@ export function ChartDetailModal({
               <span className="font-mono text-xs text-muted">
                 {quote.index_group} · {quote.exchange}
               </span>
+              {patLabel && (
+                <span className="rounded bg-surface-secondary px-2 py-0.5 text-xs font-medium text-foreground">
+                  {patLabel}
+                  {score > 0 ? ` · ${score}/100` : ""}
+                </span>
+              )}
               {klineFetching && <Spinner size="sm" />}
             </div>
 

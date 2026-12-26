@@ -22,6 +22,7 @@ from app.calendar_cn import (
 from app.config import BENCHMARK_INDICES, settings
 from app.db import Database
 from app.engine.detector import AnomalyDetector
+from app.engine.scoring import pick_dominant_pattern
 from app.engine.reports import (
     build_close_report_card,
     build_preopen_share_report_card,
@@ -340,6 +341,7 @@ class SentinelService:
                     "base_secondary_share": None,
                     "secondary_share_surge": None,
                     "futures_causality": "UNAVAILABLE",
+                    "dominant_pattern": None,
                     "direction_bias": "NEUTRAL",
                 },
             )
@@ -350,12 +352,15 @@ class SentinelService:
                     "eff_prem_sum": 0.0,
                     "valid_prem_count": 0,
                     "iopv_count": 0,
+                    "patterns": [],
                     "strong_buy": 0,
                     "strong_sell": 0,
                     "warn_buy": 0,
                     "warn_sell": 0,
                 },
             )
+            if q.get("action_pattern"):
+                meta["patterns"].append(q["action_pattern"])
             entry["etf_count"] += 1
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
             if float(q.get("price") or 0.0) > 0.0:
@@ -401,6 +406,7 @@ class SentinelService:
             entry["futures_causality"] = self.detector.latest_group_causality.get(
                 g, "UNAVAILABLE"
             )
+            entry["dominant_pattern"] = pick_dominant_pattern(meta["patterns"])
             strong_net = meta["strong_buy"] - meta["strong_sell"]
             warn_net = meta["warn_buy"] - meta["warn_sell"]
             if strong_net > 0:
@@ -629,8 +635,8 @@ class SentinelService:
                     should_push = bool(thresholds.get("enable_fast_push", True))
                 else:
                     should_push = (
-                        (al.level == "STRONG" and bool(thresholds.get("enable_strong_push", True)))
-                        or (al.level == "WARN" and bool(thresholds.get("enable_warn_push", True)))
+                        (al.level == "STRONG" and bool(thresholds.get("enable_nt_strong_push", True)))
+                        or (al.level == "WARN" and bool(thresholds.get("enable_nt_warn_push", False)))
                     )
                 if muted:
                     al.pushed = False

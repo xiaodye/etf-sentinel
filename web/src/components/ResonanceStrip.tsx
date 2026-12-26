@@ -3,6 +3,7 @@ import type { GroupSummary, RealtimeQuote } from "../types/api";
 import {
   ashareTextClass,
   fmtSigned,
+  formatActionPattern,
   getSignalVisualStyle,
 } from "../lib/format";
 import {
@@ -68,7 +69,15 @@ export function ResonanceStrip({
               </div>
               {activeLevel !== "NORMAL" ? (
                 <span className={`shrink-0 font-mono text-xs font-medium ${signalStyle.textCls}`}>
-                  {hasStrong ? `共振 ${g.active_strong}` : `异动 ${g.active_warn}`}
+                  {g.dominant_pattern
+                    ? formatActionPattern(g.dominant_pattern)
+                    : hasStrong
+                      ? `共振 ${g.active_strong}`
+                      : `异动 ${g.active_warn}`}
+                </span>
+              ) : g.secondary_share_surge != null && g.secondary_share_surge >= 1.6 ? (
+                <span className="shrink-0 rounded bg-[#d97706]/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#b45309] dark:text-[#e5a93c]">
+                  次龙头 {g.secondary_share_surge.toFixed(1)}x
                 </span>
               ) : g.futures_causality === "ETF_LED" ? (
                 <span className="shrink-0 rounded bg-[#dc2626]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#dc2626] dark:bg-[#e5484d]/15 dark:text-[#e5484d]">
