@@ -47,15 +47,10 @@ def build_close_report_card(
     benchmarks: dict[str, dict[str, Any]],
     trade_date: str | None = None,
     degraded_items: list[dict[str, Any]] | None = None,
-    web_base_url: str | None = None,
 ) -> dict[str, Any]:
     """15:10 收盘量价异动快报（Card JSON 2.0：KPI + VChart 柱图 + 原生对齐表格 + 折叠回放/健康附注）"""
     trade_date = trade_date or latest_completed_trading_day()
-    resolved_url = (
-        db.get_feishu_config().get("web_base_url", "")
-        if web_base_url is None
-        else web_base_url
-    )
+    resolved_url = db.get_feishu_config().get("web_base_url", "")
     alerts = db.get_alerts(limit=50, trade_date=trade_date)
     strong_cnt = sum(1 for a in alerts if a["level"] == "STRONG")
     warn_cnt = sum(1 for a in alerts if a["level"] == "WARN")
@@ -97,7 +92,7 @@ def build_close_report_card(
         elements.append(
             {
                 "tag": "markdown",
-                "content": f"<font color='grey'>注：{main_note}</font>",
+                "content": f"注：{main_note}",
                 "text_size": "notation",
             }
         )
@@ -149,7 +144,7 @@ def build_close_report_card(
                     "prem": signed_pct_md(q.rel_premium_pct, bold=False),
                 }
             )
-        elements.append(table_card_element(table_cols, table_rows, page_size=min(25, max(5, len(table_rows)))))
+        elements.append(table_card_element(table_cols, table_rows, page_size=min(10, max(5, len(table_rows)))))
 
     # 默认收起：今日盘中异动回放（最近 8 条）
     if alerts:
@@ -202,15 +197,10 @@ def build_preopen_share_report_card(
     db: Database,
     target_date: str | None = None,
     last_share_sync: dict[str, Any] | None = None,
-    web_base_url: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """08:45 盘前交易所官方份额实锤报告（Card JSON 2.0：沪市锚定、异常隔离、红绿净申赎柱图与对齐表格）"""
     trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day()
-    resolved_url = (
-        db.get_feishu_config().get("web_base_url", "")
-        if web_base_url is None
-        else web_base_url
-    )
+    resolved_url = db.get_feishu_config().get("web_base_url", "")
     enabled_wl = [w for w in db.get_watchlist() if w.get("enabled", True)]
     enabled_codes = {w["code"] for w in enabled_wl}
     raw_rows = db.get_shares_for_date(trade_date)
@@ -373,7 +363,7 @@ def build_preopen_share_report_card(
 
     if table_rows:
         elements.append(
-            table_card_element(table_cols, table_rows, page_size=min(25, max(5, len(table_rows))))
+            table_card_element(table_cols, table_rows, page_size=min(10, max(5, len(table_rows))))
         )
 
     # 默认收起：前日盘中强信号交叉印证
@@ -388,12 +378,11 @@ def build_preopen_share_report_card(
             )
         )
 
-    tag_color = template if template in ("red", "green", "indigo", "turquoise") else "blue"
     card = build_card_v2(
         title=f"🏦 08:45 盘前官方份额实锤（{trade_date}）",
         subtitle=f"核对交易日 {trade_date} · 统计时间 {now_cn().strftime('%m-%d %H:%M')}",
         template=template,
-        tags=[(verdict_short, tag_color), (f"有效 {len(ok_rows)} 只", "neutral")],
+        tags=[(verdict_short, template), (f"有效 {len(ok_rows)} 只", "neutral")],
         elements=elements,
         button_label="打开官方份额复盘页",
         button_url=build_dashboard_url(resolved_url, "/shares"),

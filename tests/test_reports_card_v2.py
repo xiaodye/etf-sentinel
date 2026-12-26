@@ -215,6 +215,39 @@ def test_preopen_share_report_card_v2_chart_table_isolation_and_shares_url(tmp_p
     assert _find_elements(first_card, "chart") == []
     assert "首日基准" in json.dumps(first_card, ensure_ascii=False)
 
+    # When web_base_url is explicitly cleared -> omits /shares button on preopen card
+    db.set_config(
+        "feishu",
+        {
+            "app_id": "cli_a",
+            "app_secret": "sec_a",
+            "receive_id": "ou_a",
+            "receive_id_type": "open_id",
+            "web_base_url": "",
+        },
+    )
+    no_btn_card, _ = build_preopen_share_report_card(db)
+    assert _extract_button_urls(no_btn_card) == []
+
+    # When >10 rows exist (e.g., 12 ETFs), table.page_size must clamp to Feishu Card 2.0 max (10)
+    many_quotes = [
+        RealtimeQuote(
+            code=f"5103{i:02d}",
+            name=f"宽基ETF{i}",
+            exchange="SH",
+            index_group="HS300",
+            price=4.0,
+            pct_chg=0.2 * (i - 5),
+            amount=(20 - i) * 100_000_000.0,
+        )
+        for i in range(12)
+    ]
+    many_card = build_close_report_card(db, many_quotes, {}, trade_date="2026-12-25")
+    many_tables = _find_elements(many_card, "table")
+    assert len(many_tables) == 1
+    assert 1 <= many_tables[0]["page_size"] <= 10
+    assert len(many_tables[0]["rows"]) == 12
+
 
 def test_rest_report_endpoints_push_card_v2_over_mock_transport(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -274,7 +307,17 @@ def test_rest_report_endpoints_push_card_v2_over_mock_transport(
     assert r_preopen.json()["pushed"] is True
 
     assert len(sent_cards) == 2
-    assert sent_cards[0]["schema"] == "2.0"
-    assert _extract_button_urls(sent_cards[0]) == ["http://100.100.1.88:8765/"]
-    assert sent_cards[1]["schema"] == "2.0"
-    assert _extract_button_urls(sent_cards[1]) == ["http://100.100.1.88:8765/shares"]
+    close_sent, preopen_sent = sent_cards
+    assert close_sent["schema"] == "2.0"
+    assert len(_find_elements(close_sent, "column_set")) >= 1
+    assert len(_find_elements(close_sent, "chart")) == 1
+    assert len(_find_elements(close_sent, "table")) == 1
+    assert 1 <= _find_elements(close_sent, "table")[0]["page_size"] <= 10
+    assert _extract_button_urls(close_sent) == ["http://100.100.1.88:8765/"]
+
+    assert preopen_sent["schema"] == "2.0"
+    assert len(_find_elements(preopen_sent, "column_set")) >= 1
+    assert len(_find_elements(preopen_sent, "chart")) == 1
+    assert len(_find_elements(preopen_sent, "table")) == 1
+    assert 1 <= _find_elements(preopen_sent, "table")[0]["page_size"] <= 10
+    assert _extract_button_urls(preopen_sent) == ["http://100.100.1.88:8765/shares"]

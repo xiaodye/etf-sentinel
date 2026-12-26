@@ -190,13 +190,13 @@ def table_card_element(
     columns: list[dict[str, Any]],
     rows: list[dict[str, Any]],
     *,
-    page_size: int = 12,
+    page_size: int = 10,
     freeze_first_column: bool = True,
 ) -> dict[str, Any]:
-    """生成飞书 Card 2.0 原生对齐表格（仅放置在 body.elements 根层级）"""
+    """生成飞书 Card 2.0 原生对齐表格（page_size 严格限制在飞书规范 [1, 10] 内，超 10 行由飞书自动分页）"""
     return {
         "tag": "table",
-        "page_size": max(1, page_size),
+        "page_size": min(10, max(1, page_size)),
         "row_height": "low",
         "freeze_first_column": freeze_first_column,
         "header_style": {
