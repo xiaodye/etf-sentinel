@@ -22,6 +22,7 @@ export function FeishuSettingsCard({ feishu, onSaved }: FeishuSettingsCardProps)
   const [appSecret, setAppSecret] = useState("");
   const [receiveId, setReceiveId] = useState(feishu.receive_id || "");
   const [receiveIdType, setReceiveIdType] = useState(feishu.receive_id_type || "open_id");
+  const [webBaseUrl, setWebBaseUrl] = useState(feishu.web_base_url ?? "");
   const { pushingKind: triggeringKind, triggerReport: handleTriggerReport } = useTriggerReport();
 
   useEffect(() => {
@@ -29,6 +30,7 @@ export function FeishuSettingsCard({ feishu, onSaved }: FeishuSettingsCardProps)
     setAppSecret("");
     setReceiveId(feishu.receive_id || "");
     setReceiveIdType(feishu.receive_id_type || "open_id");
+    setWebBaseUrl(feishu.web_base_url ?? "");
   }, [feishu]);
 
   const secretHint = feishu.has_secret
@@ -42,6 +44,7 @@ export function FeishuSettingsCard({ feishu, onSaved }: FeishuSettingsCardProps)
         app_secret: appSecret.trim() ? appSecret.trim() : null,
         receive_id: receiveId,
         receive_id_type: receiveIdType,
+        web_base_url: webBaseUrl.trim(),
       }),
     onSuccess: (res) => {
       if (res.configured) {
@@ -177,6 +180,23 @@ export function FeishuSettingsCard({ feishu, onSaved }: FeishuSettingsCardProps)
                 </ListBox>
               </Select.Popover>
             </Select>
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label htmlFor="feishu-web-base-url" className="text-xs font-medium text-muted">
+              看板跳转地址（用于飞书卡片按钮）
+            </Label>
+            <Input
+              id="feishu-web-base-url"
+              variant="secondary"
+              fullWidth
+              placeholder="http://100.100.1.88:8765（留空则隐藏卡片跳转按钮）"
+              className="h-9 font-mono text-xs"
+              value={webBaseUrl}
+              onChange={(e) => setWebBaseUrl(e.target.value)}
+            />
+            <p className="text-[11px] text-muted">
+              配置后，飞书卡片底部将附带一键跳转看板大图按钮；留空保存则飞书卡片不显示跳转按钮。
+            </p>
           </div>
         </div>
 

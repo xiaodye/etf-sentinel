@@ -1,6 +1,6 @@
 # ETF Sentinel · 盘中极速急拉急跌双轨检测与飞书 Card 2.0 可视化卡片重构规格说明书
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Problem Statement
 

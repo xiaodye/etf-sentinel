@@ -137,6 +137,50 @@ export interface SignalVisualStyle {
   toastKind: "danger" | "success" | "warning" | "info";
 }
 
+export interface AlertCategoryBadge {
+  label: string;
+  track: "fast" | "volume" | "system";
+  chipColor: "danger" | "success" | "warning" | "accent" | "default";
+}
+
+/** 统一收敛双轨告警来源标签：区分极速急拉/急跌、极速共振、放量异动、放量共振与系统健康 */
+export function describeAlertCategory(
+  category: string,
+  direction: string,
+  metrics?: Record<string, unknown>
+): AlertCategoryBadge {
+  const signalTrack = metrics?.signal_track;
+  if (category === "SYSTEM") {
+    return { label: "系统健康", track: "system", chipColor: "default" };
+  }
+  if (category === "FAST_RESONANCE") {
+    return {
+      label: direction === "SELL" ? "极速共振 · 跳水" : "极速共振 · 急拉",
+      track: "fast",
+      chipColor: direction === "SELL" ? "success" : "danger",
+    };
+  }
+  if (category === "FAST_SINGLE" || signalTrack === "fast") {
+    return {
+      label: direction === "SELL" ? "极速跳水" : direction === "BUY" ? "极速急拉" : "极速异动",
+      track: "fast",
+      chipColor: direction === "SELL" ? "success" : direction === "BUY" ? "danger" : "warning",
+    };
+  }
+  if (category === "GROUP_RESONANCE" || category === "CROSS_RESONANCE") {
+    return {
+      label: category === "CROSS_RESONANCE" ? "全池放量共振" : "同指放量共振",
+      track: "volume",
+      chipColor: direction === "SELL" ? "success" : direction === "BUY" ? "danger" : "warning",
+    };
+  }
+  return {
+    label: "放量异动",
+    track: "volume",
+    chipColor: "warning",
+  };
+}
+
 /** 统一收敛 STRONG/WARN/HEALTH × BUY/SELL 的红涨护盘 / 绿跌派发 / 橙色异动语义样式 */
 export function getSignalVisualStyle(level: string, direction: string): SignalVisualStyle {
   if (level === "STRONG") {

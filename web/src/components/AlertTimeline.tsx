@@ -1,8 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Button, ButtonGroup, Card, Chip, Spinner } from "@heroui/react";
-import { Bell, CheckCircle2, RefreshCw, ShieldAlert } from "lucide-react";
+import { Bell, CheckCircle2, RefreshCw, ShieldAlert, Zap } from "lucide-react";
 import { sentinelApi } from "../lib/api";
-import { ashareTextClass, fmtSigned, getSignalVisualStyle } from "../lib/format";
+import {
+  ashareTextClass,
+  describeAlertCategory,
+  fmtSigned,
+  getSignalVisualStyle,
+} from "../lib/format";
 
 export type AlertLevelFilter = "" | "STRONG" | "WARN" | "HEALTH";
 
@@ -17,6 +22,12 @@ const FILTER_OPTIONS: Array<{ key: AlertLevelFilter; label: string }> = [
   { key: "WARN", label: "单只异动 (WARN)" },
   { key: "HEALTH", label: "系统健康" },
 ];
+
+function readNumericMetric(metrics: Record<string, unknown>, key: string): number | null {
+  const raw = metrics[key];
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  return null;
+}
 
 export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
   const {
@@ -40,7 +51,7 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
         <div className="flex items-center gap-2">
           <Bell className="h-4 w-4 stroke-[1.75] text-foreground" />
           <span className="text-sm font-semibold text-foreground">
-            盘中异动与共振告警时间线
+            盘中双轨异动与共振告警时间线
           </span>
           {(isLoading || isFetching) && <Spinner size="sm" />}
         </div>
@@ -86,13 +97,30 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
             <ShieldAlert className="mb-3 h-10 w-10 stroke-[1.25] opacity-40" />
             <p className="text-sm font-medium text-foreground">当前筛选条件下暂无告警记录</p>
             <p className="mt-1 max-w-md text-xs text-muted">
-              交易时段触发短时爆量、大单流向或同指数共振时，将自动落库并通过 SSE 实时弹窗、同步推送至飞书。
+              交易时段触发极速急拉/急跌、短时放量或同指数共振时，将自动落库并通过 SSE 实时弹窗、同步推送至飞书。
             </p>
           </div>
         ) : (
           <div className="space-y-3">
             {alerts.map((a) => {
               const style = getSignalVisualStyle(a.level, a.direction);
+              const cat = describeAlertCategory(a.category, a.direction, a.metrics);
+              const m = a.metrics || {};
+              const pct30s = readNumericMetric(m, "pct_30s") ?? readNumericMetric(m, "avg_pct_30s");
+              const pct60s = readNumericMetric(m, "pct_60s") ?? readNumericMetric(m, "avg_pct_60s");
+              const vr30s = readNumericMetric(m, "vol_ratio_30s");
+              const vr1m = readNumericMetric(m, "vol_ratio_1m");
+              const vr5m = readNumericMetric(m, "vol_ratio_5m");
+              const shortVr =
+                vr30s !== null || vr1m !== null
+                  ? Math.max(vr30s ?? 0, vr1m ?? 0)
+                  : vr5m;
+
+              const hasShortMetrics =
+                a.level !== "HEALTH" &&
+                ((pct30s !== null && pct30s !== 0) ||
+                  (pct60s !== null && pct60s !== 0) ||
+                  (shortVr !== null && shortVr > 0));
 
               return (
                 <div
@@ -101,6 +129,15 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
+                      <Chip
+                        size="sm"
+                        color={cat.chipColor}
+                        variant="soft"
+                        className="h-5 gap-1 px-2 text-[11px] font-semibold"
+                      >
+                        {cat.track === "fast" && <Zap className="h-3 w-3 stroke-[2]" />}
+                        <span>{cat.label}</span>
+                      </Chip>
                       <Chip
                         size="sm"
                         color={style.chipColor}
@@ -135,6 +172,35 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                   <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-foreground/85">
                     {a.summary}
                   </p>
+
+                  {hasShortMetrics && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                      {pct30s !== null && pct30s !== 0 && (
+                        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
+                          30s涨跌{" "}
+                          <strong className={`font-mono ${ashareTextClass(pct30s)}`}>
+                            {fmtSigned(pct30s, 2, "%")}
+                          </strong>
+                        </span>
+                      )}
+                      {pct60s !== null && pct60s !== 0 && (
+                        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
+                          60s涨跌{" "}
+                          <strong className={`font-mono ${ashareTextClass(pct60s)}`}>
+                            {fmtSigned(pct60s, 2, "%")}
+                          </strong>
+                        </span>
+                      )}
+                      {shortVr !== null && shortVr > 0 && (
+                        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
+                          {vr30s !== null || vr1m !== null ? "短时量比 " : "5m量比 "}
+                          <strong className="font-mono text-foreground">
+                            {shortVr.toFixed(2)}x
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-muted tabular-nums">
                     <span>
