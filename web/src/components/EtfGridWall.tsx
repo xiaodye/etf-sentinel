@@ -381,10 +381,13 @@ export function EtfGridWall({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="text-muted">全天成交额</div>
+                  <div title="盘中主动流 + IOPV 修正估算净流（估算口径）">
+                    <div className="text-muted">成交额 / 估流(估)</div>
                     <div className="mt-1 font-mono font-medium text-foreground">
-                      {amtYi.toFixed(2)} 亿
+                      {amtYi.toFixed(2)}亿{" "}
+                      <span className={ashareTextClass(q.est_intraday_net_flow_yi)}>
+                        {fmtSigned(q.est_intraday_net_flow_yi ?? 0, 2)}
+                      </span>
                     </div>
                   </div>
 
@@ -420,6 +423,7 @@ export function EtfGridWall({
                   <th className="px-3 py-2.5 text-right font-medium">5m成交(万)</th>
                   <th className="px-3 py-2.5 text-right font-medium">5m量比</th>
                   <th className="px-3 py-2.5 text-right font-medium">全天成交(亿)</th>
+                  <th className="px-3 py-2.5 text-right font-medium">估算净流(亿)</th>
                   <th className="px-3 py-2.5 text-right font-medium">五档买/卖(万)</th>
                   <th className="px-4 py-2.5 font-medium">信号状态</th>
                 </tr>
@@ -427,7 +431,7 @@ export function EtfGridWall({
               <tbody className="divide-y divide-border">
                 {filteredQuotes.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-8 text-center text-muted">
+                    <td colSpan={11} className="px-4 py-8 text-center text-muted">
                       暂无监控标的
                     </td>
                   </tr>
@@ -482,6 +486,11 @@ export function EtfGridWall({
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           {amtYi.toFixed(2)}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-mono font-medium ${ashareTextClass(q.est_intraday_net_flow_yi)}`}
+                        >
+                          {fmtSigned(q.est_intraday_net_flow_yi ?? 0, 2)}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           <span className="text-[#dc2626] dark:text-[#e5484d]">

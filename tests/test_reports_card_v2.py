@@ -91,7 +91,7 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
     assert card["header"]["template"] == "blue"
     col_sets = _find_elements(card, "column_set")
     assert len(col_sets) >= 1
-    assert len(col_sets[0]["columns"]) == 3
+    assert len(col_sets[0]["columns"]) == 4
 
     charts = _find_elements(card, "chart")
     assert len(charts) == 1
@@ -101,8 +101,8 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
 
     tables = _find_elements(card, "table")
     assert len(tables) == 1
-    assert len(tables[0]["columns"]) == 4
-    assert [c["name"] for c in tables[0]["columns"]] == ["etf", "pct", "turnover", "prem"]
+    assert len(tables[0]["columns"]) == 5
+    assert [c["name"] for c in tables[0]["columns"]] == ["etf", "pct", "turnover", "prem", "est_flow"]
     assert len(tables[0]["rows"]) == 2
 
     card_text = json.dumps(card, ensure_ascii=False)

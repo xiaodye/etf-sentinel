@@ -335,6 +335,7 @@ class SentinelService:
                     "active_warn": 0,
                     "active_strong": 0,
                     "total_amount_yi": 0.0,
+                    "est_intraday_net_flow_yi": 0.0,
                     "avg_rel_premium_pct": 0.0,
                     "avg_iopv_premium_pct": 0.0,
                     "avg_iopv_premium_source": "index_proxy",
@@ -363,6 +364,10 @@ class SentinelService:
                 meta["patterns"].append(q["action_pattern"])
             entry["etf_count"] += 1
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
+            entry["est_intraday_net_flow_yi"] = round(
+                entry["est_intraday_net_flow_yi"] + float(q.get("est_intraday_net_flow_yi") or 0.0),
+                2,
+            )
             if float(q.get("price") or 0.0) > 0.0:
                 meta["prem_sum"] += float(q.get("rel_premium_pct") or 0.0)
                 meta["eff_prem_sum"] += float(
@@ -420,6 +425,9 @@ class SentinelService:
             else:
                 entry["direction_bias"] = "NEUTRAL"
 
+        total_est_flow_yi = round(
+            sum(float(q.get("est_intraday_net_flow_yi") or 0.0) for q in quotes), 2
+        )
         return {
             "now": now.strftime("%Y-%m-%d %H:%M:%S"),
             "market_status": market_status_label(now),
@@ -434,6 +442,8 @@ class SentinelService:
             "futures": {
                 sym: fq.model_dump() for sym, fq in self.detector.latest_futures.items()
             },
+            "total_est_intraday_net_flow_yi": total_est_flow_yi,
+            "est_flow_partial": self.detector.est_flow_partial,
             "groups": list(groups.values()),
             "quotes": quotes,
         }
@@ -687,6 +697,9 @@ class SentinelService:
 
         wl = self.get_watchlist_models()
         await self.refresh_snapshot_now(evaluate_alerts=False)
+        # 在清理当日盘中累加器前先持久化盘中估算净流，供次日 08:45 实锤对照
+        est_flow_partial = self.detector.est_flow_partial
+        self.detector.persist_intraday_flow_estimates(now.strftime("%Y-%m-%d"))
         # 顺手补齐当日完整 1 分钟线和基准日线，并刷新检测器基线缓存与清理盘中自录残留累加器
         try:
             client = self.get_http_client()
@@ -701,6 +714,7 @@ class SentinelService:
             self.detector.latest_quotes,
             self.detector.latest_benchmarks,
             degraded_items=self.build_degraded_items(now=now),
+            est_flow_partial=est_flow_partial,
         )
         ok, err = await self.notifier.send_card(card)
         return {"pushed": ok, "error": err}

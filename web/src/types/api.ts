@@ -72,6 +72,7 @@ export interface GroupSummary {
   active_warn: number;
   active_strong: number;
   total_amount_yi: number;
+  est_intraday_net_flow_yi?: number;
   avg_rel_premium_pct: number;
   avg_iopv_premium_pct?: number;
   avg_iopv_premium_source?: PremiumSource;
@@ -125,6 +126,7 @@ export interface RealtimeQuote {
   ofi_300s?: number | null;
   action_pattern?: ActionPattern | null;
   confidence_score?: number;
+  est_intraday_net_flow_yi?: number;
   signal_level: "NORMAL" | "WARN" | "STRONG";
   signal_direction: "BUY" | "SELL" | "NEUTRAL";
 }
@@ -141,6 +143,8 @@ export interface LiveResponse {
   degraded_items?: DegradedItem[];
   benchmarks: Record<string, BenchmarkQuote>;
   futures?: Record<string, FuturesQuote>;
+  total_est_intraday_net_flow_yi?: number;
+  est_flow_partial?: boolean;
   groups: GroupSummary[];
   quotes: RealtimeQuote[];
 }
@@ -209,6 +213,9 @@ export interface DailyShareAgg {
   groups: Record<string, number>;
   hs300_close?: number;
   hs300_pct?: number;
+  intraday_est_flow_yi?: number | null;
+  flow_est_diff_yi?: number | null;
+  flow_direction_match?: boolean | null;
 }
 
 export interface ShareBreakdownRow {
