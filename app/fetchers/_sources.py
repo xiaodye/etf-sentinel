@@ -1,20 +1,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-import logging
-import time
 from typing import Any, AsyncIterator, NamedTuple, TypedDict
 
 import httpx
-
-logger = logging.getLogger(__name__)
-
-EM_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-EM_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-    "Referer": "https://quote.eastmoney.com/",
-    "Connection": "close",
-}
 
 TENCENT_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_MKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
@@ -24,86 +13,12 @@ TENCENT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://gu.qq.com/",
 }
+
 SINA_KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
 SINA_KLINE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
-
-# 东方财富统一 30 分钟长周期熔断冷却（实时与历史共享），包含半开态单次探测锁
-EM_COOLDOWN_SEC: float = 1800.0
-EM_FAILURE_THRESHOLD: int = 2
-_em_consecutive_failures: int = 0
-_em_cooldown_until: float = 0.0
-_em_probe_in_flight: bool = False
-
-
-def is_eastmoney_available(now_ts: float | None = None) -> bool:
-    now_val = time.time() if now_ts is None else now_ts
-    return now_val >= _em_cooldown_until and not _em_probe_in_flight
-
-
-def try_acquire_eastmoney(now_ts: float | None = None) -> bool:
-    """检查东财熔断状态；若冷却刚到期进入半开态，仅放行单次探测请求"""
-    global _em_probe_in_flight
-    now_val = time.time() if now_ts is None else now_ts
-    if now_val < _em_cooldown_until:
-        return False
-    if _em_cooldown_until > 0.0:
-        if _em_probe_in_flight:
-            return False
-        _em_probe_in_flight = True
-    return True
-
-
-def record_eastmoney_success() -> None:
-    global _em_consecutive_failures, _em_cooldown_until, _em_probe_in_flight
-    _em_consecutive_failures = 0
-    _em_cooldown_until = 0.0
-    _em_probe_in_flight = False
-
-
-def record_eastmoney_failure(
-    duration_sec: float = EM_COOLDOWN_SEC,
-    *,
-    immediate: bool = False,
-    now_ts: float | None = None,
-) -> None:
-    global _em_consecutive_failures, _em_cooldown_until, _em_probe_in_flight
-    now_val = time.time() if now_ts is None else now_ts
-    was_probing = _em_probe_in_flight or _em_cooldown_until > 0.0
-    _em_probe_in_flight = False
-    _em_consecutive_failures += 1
-    if immediate or was_probing or _em_consecutive_failures >= EM_FAILURE_THRESHOLD:
-        _em_cooldown_until = now_val + duration_sec
-        logger.warning(
-            "Eastmoney failed %d times consecutively, cooling down for %.0fs",
-            _em_consecutive_failures,
-            duration_sec,
-        )
-
-
-class EastmoneyHealthState(TypedDict):
-    in_cooldown: bool
-    cooldown_remaining_sec: float
-
-
-def get_eastmoney_health_state(now_ts: float | None = None) -> EastmoneyHealthState:
-    now_val = time.time() if now_ts is None else now_ts
-    remaining = max(0.0, _em_cooldown_until - now_val)
-    return {
-        "in_cooldown": remaining > 0.0,
-        "cooldown_remaining_sec": round(remaining, 1),
-    }
-
-
-reset_eastmoney_cooldown = record_eastmoney_success
-
-
-def secid_to_market_code(secid: str) -> str:
-    prefix, _, code = secid.partition(".")
-    mkt = "sh" if prefix == "1" else "sz"
-    return f"{mkt}{code}"
 
 
 def parse_tencent_qt_amount_yuan(parts: list[Any]) -> float:
@@ -240,3 +155,72 @@ def parse_tencent_kline_rows(rows: list[Any], prec: float | None = None) -> list
         )
         prev_close = close_p
     return bars
+
+
+def parse_sina_kline_rows(rows: list[dict[str, Any]]) -> list[KlineBar]:
+    """解析新浪 getKLineData JSON 数组（统一服务多周期 K 线与不复权日线冷备）"""
+    bars: list[KlineBar] = []
+    prev_close: float | None = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_day = str(row.get("day", "")).strip()
+        if not raw_day:
+            continue
+        time_str = raw_day[:16] if (len(raw_day) == 19 and raw_day.endswith(":00")) else raw_day
+        try:
+            open_p = float(row["open"])
+            close_p = float(row["close"])
+            high_p = float(row["high"])
+            low_p = float(row["low"])
+            vol_shares = float(row["volume"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        vol_lots = round(vol_shares / 100.0, 2)
+        raw_amt = row.get("amount")
+        amt_yuan = 0.0
+        if raw_amt is not None:
+            try:
+                amt_yuan = float(raw_amt)
+            except (TypeError, ValueError):
+                amt_yuan = 0.0
+        if amt_yuan <= 0.0:
+            amt_yuan = vol_shares * ((high_p + low_p + close_p) / 3.0)
+        bars.append(
+            {
+                "time": time_str,
+                "open": open_p,
+                "close": close_p,
+                "high": high_p,
+                "low": low_p,
+                "volume_lots": vol_lots,
+                "amount_wan": round(amt_yuan / 10000.0, 1),
+                "amount_yi": round(amt_yuan / 1e8, 2),
+                "pct_chg": calc_pct_chg(close_p, open_p, prev_close),
+                "net_flow_yi": None,
+            }
+        )
+        prev_close = close_p
+    return bars
+
+
+async def fetch_sina_kline_bars(
+    client: httpx.AsyncClient, market_code: str, scale: str, limit: int
+) -> list[KlineBar]:
+    """拉取并解析新浪 K 线冷备数据（统一服务多周期 K 线与不复权日线）"""
+    resp = await client.get(
+        SINA_KLINE_URL,
+        params={
+            "symbol": market_code,
+            "scale": scale,
+            "ma": "no",
+            "datalen": str(limit),
+        },
+        headers=SINA_KLINE_HEADERS,
+        timeout=6.0,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, list):
+        return []
+    return parse_sina_kline_rows(payload)

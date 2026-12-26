@@ -82,7 +82,7 @@ async def test_sse_stream_endpoint_headers_snapshot_alert_and_heartbeat(
                 joined = "".join(chunks)
                 if (
                     "event: snapshot" in joined
-                    and "eastmoney+tencent" in joined
+                    and "tencent" in joined
                     and "event: alert" in joined
                     and ": ping" in joined
                 ):
@@ -98,7 +98,7 @@ async def test_sse_stream_endpoint_headers_snapshot_alert_and_heartbeat(
         await asyncio.sleep(0.01)
     assert broadcaster.subscriber_count == 1
 
-    broadcaster.publish("snapshot", {"source": "eastmoney+tencent", "quotes": []})
+    broadcaster.publish("snapshot", {"source": "tencent", "quotes": []})
     broadcaster.publish(
         "alert",
         {
@@ -137,7 +137,7 @@ async def test_sse_stream_endpoint_headers_snapshot_alert_and_heartbeat(
 
     snapshots = [p for e, p in frames if e == "snapshot"]
     alerts = [p for e, p in frames if e == "alert"]
-    assert any(s.get("source") == "eastmoney+tencent" for s in snapshots)
+    assert any(s.get("source") == "tencent" for s in snapshots)
     assert len(alerts) == 1
     assert alerts[0]["level"] == "STRONG"
     assert alerts[0]["title"] == "沪深300组强共振护盘"

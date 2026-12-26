@@ -16,7 +16,6 @@ def _make_quote(
     amount: float,
     pct_chg: float,
     bench_pct: float = 0.0,
-    main_inflow: float = 0.0,
     outer_vol: float = 0.0,
     inner_vol: float = 0.0,
     bid5: float = 1000.0,
@@ -30,7 +29,6 @@ def _make_quote(
         price=price,
         pct_chg=pct_chg,
         amount=amount,
-        main_net_inflow=main_inflow,
         outer_vol=outer_vol,
         inner_vol=inner_vol,
         bid5_amount_wan=bid5,
@@ -56,19 +54,19 @@ def test_same_index_group_resonance_buy(tmp_path):
 
     # 基准快照
     q0 = [
-        _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.000, 1_000_000_000, 0.0, 0.0, 0.0, 10000, 10000),
-        _make_quote("510310", "沪深300ETF易方达", "HS300", 4.000, 500_000_000, 0.0, 0.0, 0.0, 10000, 10000),
+        _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.000, 1_000_000_000, 0.0, 0.0, 10000, 10000),
+        _make_quote("510310", "沪深300ETF易方达", "HS300", 4.000, 500_000_000, 0.0, 0.0, 10000, 10000),
     ]
     alerts0 = detector.process_quotes(q0, {}, "test", now=t0)
     assert alerts0 == []
 
-    # 5 分钟后两只沪深300 ETF 同步放量 4 倍（成交 4 亿 vs 基线 1 亿），且拉出正溢价 + 主力净流入
+    # 5 分钟后两只沪深300 ETF 同步放量 4 倍（成交 4 亿 vs 基线 1 亿），且拉出正溢价 + 主动买盘占优
     q1 = [
         _make_quote(
-            "510300", "沪深300ETF华泰柏瑞", "HS300", 4.020, 1_400_000_000, 0.50, 0.20, 80_000_000, 40000, 15000, 5000, 1000
+            "510300", "沪深300ETF华泰柏瑞", "HS300", 4.020, 1_400_000_000, 0.50, 0.20, 40000, 15000, 5000, 1000
         ),
         _make_quote(
-            "510310", "沪深300ETF易方达", "HS300", 4.018, 900_000_000, 0.45, 0.20, 60_000_000, 35000, 15000, 4000, 1000
+            "510310", "沪深300ETF易方达", "HS300", 4.018, 900_000_000, 0.45, 0.20, 35000, 15000, 4000, 1000
         ),
     ]
     alerts1 = detector.process_quotes(q1, {}, "test", now=t1)
@@ -221,14 +219,13 @@ def test_parse_tencent_m5_and_sina_kline_rows():
     assert sina_bars[1]["pct_chg"] == 0.24
 
 
-def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_value(tmp_path):
+def test_four_factor_direction_and_group_summary_aggregation_without_main_flow(tmp_path):
     import json
 
-    from app.engine.reports import build_close_report_card
     from app.notifier.feishu import FeishuNotifier
     from app.scheduler import SentinelService
 
-    db = Database(tmp_path / "flap.db")
+    db = Database(tmp_path / "four_factor.db")
     bars = [
         ("510300", "2026-12-10", mm, 4.0, 4.0, 4.0, 4.0, 2_500_000, 10_000_000.0)
         for mm in ("10:00", "10:01", "10:02", "10:03", "10:04", "10:05")
@@ -239,8 +236,8 @@ def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_va
     det = svc.detector
     t0 = datetime(2026, 12, 11, 10, 0, 0, tzinfo=SH_TZ)
 
-    # 20 polls with Eastmoney live at +3.0 yi, price flat -> NEUTRAL
-    for i in range(20):
+    # Flat baseline ticks on Sina (no outer/inner vol -> abstains cleanly)
+    for i in range(10):
         q = RealtimeQuote(
             code="510300",
             name="沪深300ETF华泰柏瑞",
@@ -250,17 +247,15 @@ def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_va
             pct_chg=0.0,
             amount=1_000_000_000.0 + i * 1_000_000.0,
             volume=250_000_000.0 + i * 250_000.0,
-            main_net_inflow=300_000_000.0,
-            main_flow_status="live",
-            main_flow_updated_at=(t0 + timedelta(seconds=6 * i)).strftime("%H:%M:%S"),
-            outer_vol=50000.0,
-            inner_vol=50000.0,
-            quote_source="tencent",
+            outer_vol=None,
+            inner_vol=None,
+            rel_premium_pct=0.05,
+            quote_source="sina",
         )
-        det.process_quotes([q], {}, "tencent+eastmoney", now=t0 + timedelta(seconds=6 * i))
+        det.process_quotes([q], {}, "sina", now=t0 + timedelta(seconds=6 * i))
 
-    # Poll 20 (t0 + 120s): Eastmoney drops out (main_net_inflow=None), huge volume spike to trigger single alert
-    q_drop = RealtimeQuote(
+    # Huge volume spike on flat price + small premium -> NEUTRAL, summary & card contain NO 主力流 wording
+    q_spike = RealtimeQuote(
         code="510300",
         name="沪深300ETF华泰柏瑞",
         exchange="SH",
@@ -269,87 +264,63 @@ def test_eastmoney_flap_abstains_without_fake_sell_and_retains_same_day_stale_va
         pct_chg=0.0,
         amount=1_250_000_000.0,
         volume=312_500_000.0,
-        main_net_inflow=None,
-        main_flow_status="unavailable",
-        outer_vol=50000.0,
-        inner_vol=50000.0,
-        quote_source="tencent",
+        outer_vol=None,
+        inner_vol=None,
+        rel_premium_pct=0.05,
+        quote_source="sina",
     )
-    alerts = det.process_quotes([q_drop], {}, "tencent", now=t0 + timedelta(seconds=120))
-
-    # Must NOT produce fake -30000.0 wan flow delta or fake SELL!
-    assert q_drop.flow_delta_5m_wan is None
-    assert q_drop.signal_direction == "NEUTRAL"
-    # Same-day cached value retained for display and marked stale
-    assert q_drop.main_net_inflow == 300_000_000.0
-    assert q_drop.main_flow_status == "stale"
-    assert q_drop.main_flow_updated_at == "10:01:54"
-
-    # Alert formatting & Feishu card formatting must handle flow_delta_5m_wan=None cleanly
+    alerts = det.process_quotes([q_spike], {}, "sina", now=t0 + timedelta(seconds=120))
+    assert q_spike.signal_direction == "NEUTRAL"
     assert len(alerts) == 1
-    assert "不可用" in alerts[0].summary
-    alert_card_str = json.dumps(FeishuNotifier.build_alert_card(alerts[0]), ensure_ascii=False)
-    assert "不可用" in alert_card_str
+    assert "主力" not in alerts[0].summary
+    assert "flow_delta_5m_wan" not in alerts[0].metrics
+    card_text = json.dumps(FeishuNotifier.build_alert_card(alerts[0]), ensure_ascii=False)
+    assert "主力" not in card_text
 
-    snap_stale = svc.build_live_snapshot()
-    assert snap_stale["groups"][0]["total_main_yi"] == 3.0
-    assert snap_stale["groups"][0]["main_flow_status"] == "stale"
-    assert snap_stale["groups"][0]["main_flow_updated_at"] == "10:01:54"
-
-    # Mixed live (15:00) + stale (10:01:54) quotes in 15:10 close report must show the stale cutoff (10:01), not 15:00
-    mixed_quotes = [
-        *det.latest_quotes,
+    # Group summary computes avg_rel_premium_pct (excluding zero-price quotes) and aggregates direction_bias
+    det.latest_quotes = [
+        RealtimeQuote(
+            code="510300",
+            name="沪深300ETF华泰柏瑞",
+            exchange="SH",
+            index_group="HS300",
+            price=4.020,
+            amount=600_000_000.0,
+            rel_premium_pct=0.24,
+            signal_level="STRONG",
+            signal_direction="BUY",
+        ),
         RealtimeQuote(
             code="510310",
             name="沪深300ETF易方达",
             exchange="SH",
             index_group="HS300",
-            price=4.000,
-            amount=500_000_000.0,
-            main_net_inflow=100_000_000.0,
-            main_flow_status="live",
-            main_flow_updated_at="15:00:00",
-            quote_source="tencent",
+            price=4.010,
+            amount=400_000_000.0,
+            rel_premium_pct=0.16,
+            signal_level="WARN",
+            signal_direction="SELL",
+        ),
+        RealtimeQuote(
+            code="510330",
+            name="沪深300ETF华夏",
+            exchange="SH",
+            index_group="HS300",
+            price=0.0,
+            amount=0.0,
+            rel_premium_pct=0.0,
+            signal_level="NORMAL",
+            signal_direction="NEUTRAL",
         ),
     ]
-    close_stale_str = json.dumps(
-        build_close_report_card(db, mixed_quotes, {}, trade_date="2026-12-11"),
-        ensure_ascii=False,
-    )
-    assert "已过期，截至 `10:01`" in close_stale_str
-
-    # Next trading day with Eastmoney down from market open -> cache cleared, unavailable (None)
-    next_day = datetime(2026, 12, 14, 9, 31, 0, tzinfo=SH_TZ)
-    q_next = RealtimeQuote(
-        code="510300",
-        name="沪深300ETF华泰柏瑞",
-        exchange="SH",
-        index_group="HS300",
-        price=4.010,
-        pct_chg=0.25,
-        amount=50_000_000.0,
-        volume=12_500_000.0,
-        main_net_inflow=None,
-        main_flow_status="unavailable",
-        outer_vol=10000.0,
-        inner_vol=9000.0,
-        quote_source="tencent",
-    )
-    det.process_quotes([q_next], {}, "tencent", now=next_day)
-    assert q_next.main_net_inflow is None
-    assert q_next.main_flow_status == "unavailable"
-
-    snap_unavail = svc.build_live_snapshot()
-    assert snap_unavail["groups"][0]["total_main_yi"] is None
-    assert snap_unavail["groups"][0]["main_flow_status"] == "unavailable"
-    assert snap_unavail["groups"][0]["direction_bias"] == "NEUTRAL"
-
-    close_unavail_str = json.dumps(
-        build_close_report_card(db, det.latest_quotes, {}, trade_date="2026-12-14"),
-        ensure_ascii=False,
-    )
-    assert "不可用" in close_unavail_str
-    assert "+0.00 亿元" not in close_unavail_str
+    snap = svc.build_live_snapshot()
+    grp = snap["groups"][0]
+    assert grp["avg_rel_premium_pct"] == 0.2
+    # STRONG BUY outranks WARN SELL in group direction_bias
+    assert grp["direction_bias"] == "BUY"
+    assert "total_main_yi" not in grp
+    assert "main_flow_status" not in grp
+    assert "main_flow_updated_at" not in grp
 
 
 def test_source_switch_and_zero_price_do_not_create_fake_spikes_or_crash_sell(tmp_path):

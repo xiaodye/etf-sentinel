@@ -1,5 +1,4 @@
 export type DegradedItemCode =
-  | "eastmoney_unavailable"
   | "baseline_insufficient"
   | "quote_degraded"
   | "shares_attention";
@@ -33,7 +32,6 @@ export interface BenchmarkQuote {
   amount?: number;
 }
 
-export type MainFlowStatus = "live" | "stale" | "unavailable";
 export type PrimaryQuoteSource = "tencent" | "sina";
 
 export interface GroupSummary {
@@ -44,9 +42,7 @@ export interface GroupSummary {
   active_warn: number;
   active_strong: number;
   total_amount_yi: number;
-  total_main_yi: number | null;
-  main_flow_status?: MainFlowStatus;
-  main_flow_updated_at?: string;
+  avg_rel_premium_pct: number;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
@@ -63,10 +59,6 @@ export interface RealtimeQuote {
   pct_chg: number;
   volume: number;
   amount: number;
-  main_net_inflow: number | null;
-  super_large_inflow: number | null;
-  large_inflow: number | null;
-  main_ratio_pct: number | null;
   outer_vol: number | null;
   inner_vol: number | null;
   bid5_amount_wan: number;
@@ -74,8 +66,6 @@ export interface RealtimeQuote {
   benchmark_pct: number;
   rel_premium_pct: number;
   quote_source?: PrimaryQuoteSource;
-  main_flow_status?: MainFlowStatus;
-  main_flow_updated_at?: string;
   source: string;
   timestamp: string;
   pct_30s?: number;
@@ -87,7 +77,6 @@ export interface RealtimeQuote {
   vol_ratio_1m: number;
   vol_ratio_5m: number;
   baseline_days_count?: number;
-  flow_delta_5m_wan: number | null;
   outer_inner_delta_5m: number | null;
   signal_level: "NORMAL" | "WARN" | "STRONG";
   signal_direction: "BUY" | "SELL" | "NEUTRAL";
@@ -274,7 +263,6 @@ export interface ThresholdsConfig {
   strong_amount_5m_wan: number;
   min_amount_1m_wan: number;
   premium_threshold_pct: number;
-  big_flow_5m_wan: number;
   resonance_window_sec: number;
   same_group_resonance_count: number;
   cross_group_resonance_count: number;

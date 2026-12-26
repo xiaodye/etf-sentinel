@@ -134,7 +134,7 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
             })}
           </div>
           <div className="border-t border-border bg-surface-secondary/40 px-4 py-2 text-[11px] text-muted">
-            仅核心失明异常推飞书（全源断连、主源退化满 5m、基线不足 3 日）；东财主力流与份额异常仅看板与日报展示。
+            仅核心失明异常推飞书（全源断连、主源退化满 5m、基线不足 3 日）；份额异常仅看板与日报展示。
           </div>
         </Popover.Dialog>
       </Popover.Content>

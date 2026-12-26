@@ -8,7 +8,6 @@ import pytest
 
 from app.calendar_cn import SH_TZ
 from app.db import Database
-from app.fetchers._sources import reset_eastmoney_cooldown
 from app.fetchers.history import backfill_minute_baselines, fetch_5day_minute_bars
 from app.models import WatchlistItem
 from app.scheduler import SentinelService
@@ -60,11 +59,6 @@ def _build_tencent_5day_payload(market_code: str, dates: list[str], base_amt_per
         day_nodes.append({"date": d.replace("-", ""), "prec": "4.000", "data": lines})
 
     return {"code": 0, "msg": "", "data": {market_code: {"data": day_nodes}}}
-
-
-@pytest.fixture(autouse=True)
-def _reset_em_state() -> None:
-    reset_eastmoney_cooldown()
 
 
 @pytest.mark.asyncio

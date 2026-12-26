@@ -1,9 +1,7 @@
 import { useMemo } from "react";
-import type { GroupSummary } from "../types/api";
+import type { GroupSummary, RealtimeQuote } from "../types/api";
 import {
-  STALE_FLOW_BADGE_CLASS,
   ashareTextClass,
-  describeMainFlowYi,
   fmtSigned,
   getSignalVisualStyle,
 } from "../lib/format";
@@ -15,16 +13,21 @@ import {
 
 interface ResonanceStripProps {
   groups: GroupSummary[];
+  quotes?: RealtimeQuote[];
   selectedGroup: string;
   onSelectGroup: (grp: string) => void;
 }
 
 export function ResonanceStrip({
   groups,
+  quotes = [],
   selectedGroup,
   onSelectGroup,
 }: ResonanceStripProps) {
-  const displayGroups = useMemo(() => aggregateDisplayGroups(groups), [groups]);
+  const displayGroups = useMemo(
+    () => aggregateDisplayGroups(groups, quotes),
+    [groups, quotes]
+  );
 
   if (!displayGroups.length) return null;
 
@@ -77,31 +80,20 @@ export function ResonanceStrip({
               </span>
             </div>
 
-            {(() => {
-              const mf = describeMainFlowYi(
-                g.total_main_yi,
-                g.main_flow_status,
-                2,
-                "亿",
-                g.main_flow_updated_at
-              );
-              return (
-                <div
-                  className="flex items-baseline justify-between gap-1 text-xs tabular-nums"
-                  title={mf.title || undefined}
-                >
-                  <span className="font-mono text-muted">
-                    {g.total_amount_yi.toFixed(2)}亿
-                  </span>
-                  <span className={`inline-flex items-baseline gap-1 font-mono font-medium ${mf.colorCls}`}>
-                    <span>{mf.text}</span>
-                    {mf.staleLabel && (
-                      <span className={STALE_FLOW_BADGE_CLASS}>{mf.staleLabel}</span>
-                    )}
-                  </span>
-                </div>
-              );
-            })()}
+            <div
+              className="flex items-baseline justify-between gap-1 text-xs tabular-nums"
+              title="全天成交额 / 组内平均相对基准溢价"
+            >
+              <span className="font-mono text-muted">
+                {g.total_amount_yi.toFixed(2)}亿
+              </span>
+              <span className="inline-flex items-baseline gap-1 font-mono font-medium">
+                <span className="font-sans text-[11px] font-normal text-muted">溢价</span>
+                <span className={ashareTextClass(g.avg_rel_premium_pct)}>
+                  {fmtSigned(g.avg_rel_premium_pct, 2, "%")}
+                </span>
+              </span>
+            </div>
           </button>
         );
       })}

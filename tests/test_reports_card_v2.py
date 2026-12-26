@@ -65,9 +65,6 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
             price=4.120,
             pct_chg=1.25,
             amount=6_500_000_000.0,
-            main_net_inflow=420_000_000.0,
-            main_flow_status="live",
-            main_flow_updated_at="15:00:00",
             rel_premium_pct=0.18,
         ),
         RealtimeQuote(
@@ -78,8 +75,6 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
             price=1.050,
             pct_chg=-0.65,
             amount=3_200_000_000.0,
-            main_net_inflow=None,
-            main_flow_status="unavailable",
             rel_premium_pct=-0.12,
         ),
     ]
@@ -87,14 +82,16 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
         "SSE": {"price": 3420.5, "pct_chg": 0.45},
         "HS300": {"price": 4020.0, "pct_chg": 1.07},
     }
-    degraded = [{"code": "eastmoney_unavailable", "label": "主力流熔断中", "detail": "东财暂不可用"}]
+    degraded = [{"code": "quote_degraded", "label": "行情降级新浪", "detail": "腾讯主行情暂不可用"}]
 
     card = build_close_report_card(
         db, quotes, benchmarks, trade_date="2026-12-25", degraded_items=degraded
     )
     assert card["schema"] == "2.0"
     assert card["header"]["template"] == "blue"
-    assert len(_find_elements(card, "column_set")) >= 1
+    col_sets = _find_elements(card, "column_set")
+    assert len(col_sets) >= 1
+    assert len(col_sets[0]["columns"]) == 3
 
     charts = _find_elements(card, "chart")
     assert len(charts) == 1
@@ -104,8 +101,13 @@ def test_close_report_card_v2_kpis_chart_table_panels_and_empty_degradation(tmp_
 
     tables = _find_elements(card, "table")
     assert len(tables) == 1
+    assert len(tables[0]["columns"]) == 4
+    assert [c["name"] for c in tables[0]["columns"]] == ["etf", "pct", "turnover", "prem"]
     assert len(tables[0]["rows"]) == 2
-    assert "不可用" in json.dumps(tables[0]["rows"][1], ensure_ascii=False)
+
+    card_text = json.dumps(card, ensure_ascii=False)
+    for forbidden in ("主力净流", "东财", "已过期"):
+        assert forbidden not in card_text
 
     panels = _find_elements(card, "collapsible_panel")
     assert len(panels) == 2
@@ -265,8 +267,7 @@ def test_rest_report_endpoints_push_card_v2_over_mock_transport(
         if "qt.gtimg.cn" in request.url.host:
             txt = 'v_sh510300="1~沪深300ETF~510300~4.100~4.000~4.000~10000~5000~5000~4.100~100~0~0~0~0~0~0~0~0~4.101~100~0~0~0~0~0~0~0~0~~20261225150000~0.100~2.50~4.120~3.990~4.100/10000/410000000~10000~41000";'
             return httpx.Response(200, content=txt.encode("gbk"))
-        if "eastmoney" in request.url.host:
-            return httpx.Response(502)
+        assert "eastmoney" not in request.url.host
         if "sse.com.cn" in request.url.host:
             return httpx.Response(200, json={"result": []})
         return httpx.Response(200, json={"code": 0, "data": {}})

@@ -387,8 +387,7 @@ async def test_scheduler_respects_enable_fast_push_independently(tmp_path: Path)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal feishu_calls
-        if "eastmoney" in request.url.host:
-            raise httpx.ConnectError("em down")
+        assert "eastmoney" not in request.url.host
         if "qt.gtimg.cn" in request.url.host:
             i = tick_idx[0]
             price = 4.000 if i == 0 else 4.020  # +0.50% jump

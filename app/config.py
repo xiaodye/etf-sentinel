@@ -34,20 +34,20 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
-# 基准指数映射（东财 secid -> 指数信息；部分无沪深6位指数代码的品种通过 proxy_group 复用近似基准）
+# 基准指数映射（标准沪深 market_code -> 指数信息；部分无沪深6位指数代码的品种通过 proxy_group 复用近似基准）
 BENCHMARK_INDICES: dict[str, dict[str, str]] = {
-    "HS300": {"secid": "1.000300", "code": "000300", "name": "沪深300"},
-    "SSE50": {"secid": "1.000016", "code": "000016", "name": "上证50"},
-    "CSI500": {"secid": "1.000905", "code": "000905", "name": "中证500"},
-    "CSI1000": {"secid": "1.000852", "code": "000852", "name": "中证1000"},
-    "CHINEXT": {"secid": "0.399006", "code": "399006", "name": "创业板指"},
-    "STAR50": {"secid": "1.000688", "code": "000688", "name": "科创50"},
-    "SZ100": {"secid": "0.399330", "code": "399330", "name": "深证100"},
-    "SSE180": {"secid": "1.000010", "code": "000010", "name": "上证180"},
-    "SSE180FIN": {"secid": "1.000018", "code": "000018", "name": "180金融"},
-    "CSI800": {"secid": "1.000906", "code": "000906", "name": "中证800"},
-    "MSCIA50": {"secid": "", "code": "", "name": "MSCI中国A50", "proxy_group": "HS300"},
-    "SSE": {"secid": "1.000001", "code": "000001", "name": "上证指数"},
+    "HS300": {"market_code": "sh000300", "code": "000300", "name": "沪深300"},
+    "SSE50": {"market_code": "sh000016", "code": "000016", "name": "上证50"},
+    "CSI500": {"market_code": "sh000905", "code": "000905", "name": "中证500"},
+    "CSI1000": {"market_code": "sh000852", "code": "000852", "name": "中证1000"},
+    "CHINEXT": {"market_code": "sz399006", "code": "399006", "name": "创业板指"},
+    "STAR50": {"market_code": "sh000688", "code": "000688", "name": "科创50"},
+    "SZ100": {"market_code": "sz399330", "code": "399330", "name": "深证100"},
+    "SSE180": {"market_code": "sh000010", "code": "000010", "name": "上证180"},
+    "SSE180FIN": {"market_code": "sh000018", "code": "000018", "name": "180金融"},
+    "CSI800": {"market_code": "sh000906", "code": "000906", "name": "中证800"},
+    "MSCIA50": {"market_code": "", "code": "", "name": "MSCI中国A50", "proxy_group": "HS300"},
+    "SSE": {"market_code": "sh000001", "code": "000001", "name": "上证指数"},
 }
 
 # 旧版默认 11 只标的顺序（用于自动无痛升级未自定义过的本地数据库）
@@ -132,8 +132,6 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     "min_amount_1m_wan": 2500.0,
     # 相对基准指数瞬时溢价/折价阈值（百分点，如 0.18 表示 +0.18%）
     "premium_threshold_pct": 0.18,
-    # 5分钟大单/主力净流入异动门槛（万元）
-    "big_flow_5m_wan": 3000.0,
     # 共振规则
     "resonance_window_sec": 180,
     "same_group_resonance_count": 2,   # 同指数（如沪深300组）≥2只同向异动 -> 强共振

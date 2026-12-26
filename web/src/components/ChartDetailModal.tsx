@@ -11,7 +11,6 @@ import type {
 } from "../types/api";
 import {
   ashareTextClass,
-  describeQuoteMainFlow,
   describeVolRatio5m,
   fmtSigned,
 } from "../lib/format";
@@ -69,7 +68,6 @@ export function ChartDetailModal({
   if (!quote) return null;
 
   const amtYi = (quote.amount || 0) / 1e8;
-  const mf = describeQuoteMainFlow(quote, 2, " 亿元");
   const vr = describeVolRatio5m(quote);
 
   const stats = [
@@ -96,12 +94,6 @@ export function ChartDetailModal({
       val: `${amtYi.toFixed(2)} 亿元`,
       cls: "",
       title: "",
-    },
-    {
-      label: mf.staleLabel ? `主力净流入 (${mf.staleLabel})` : "主力净流入",
-      val: mf.text,
-      cls: mf.colorCls,
-      title: mf.title,
     },
     {
       label: "五档委买 / 委卖",
@@ -147,7 +139,7 @@ export function ChartDetailModal({
           </Modal.Header>
 
           <Modal.Body className="space-y-4 p-6">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               {stats.map((s) => (
                 <div
                   key={s.label}

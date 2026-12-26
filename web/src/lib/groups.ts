@@ -1,4 +1,4 @@
-import type { GroupSummary } from "../types/api";
+import type { GroupSummary, RealtimeQuote } from "../types/api";
 
 export const CORE_DISPLAY_GROUPS: ReadonlySet<string> = new Set([
   "HS300",
@@ -24,8 +24,12 @@ export function isOtherSubGroup(group: string): boolean {
 /**
  * 将后端返回的各指数分组汇总为顶部热力条展示结构：
  * 保留 6 大核心宽基分组，将其余零散宽基（如 SZ100/SSE180/SSE180FIN/CSI800/MSCIA50）聚合为「其他」一组。
+ * 若传入 quotes，则直接从成员行情精确聚合有效标的的平均相对溢价与 STRONG/WARN 净票数方向。
  */
-export function aggregateDisplayGroups(groups: GroupSummary[]): GroupSummary[] {
+export function aggregateDisplayGroups(
+  groups: GroupSummary[],
+  quotes: RealtimeQuote[] = []
+): GroupSummary[] {
   const core: GroupSummary[] = [];
   const others: GroupSummary[] = [];
 
@@ -44,48 +48,58 @@ export function aggregateDisplayGroups(groups: GroupSummary[]): GroupSummary[] {
   let activeStrong = 0;
   let totalAmountYi = 0;
   let weightedBenchPctSum = 0;
-
-  let mainSum = 0;
-  let liveCount = 0;
-  let staleCount = 0;
-  const liveTimes: string[] = [];
-  const staleTimes: string[] = [];
+  let weightedPremSum = 0;
 
   for (const g of others) {
     const cnt = Number(g.etf_count || 0);
+    const weight = Math.max(1, cnt);
     etfCount += cnt;
     activeWarn += Number(g.active_warn || 0);
     activeStrong += Number(g.active_strong || 0);
     totalAmountYi += Number(g.total_amount_yi || 0);
-    weightedBenchPctSum += Number(g.benchmark_pct || 0) * Math.max(1, cnt);
-
-    if (g.total_main_yi !== null && g.total_main_yi !== undefined) {
-      mainSum += Number(g.total_main_yi);
-      if (g.main_flow_status === "stale") {
-        staleCount += 1;
-        if (g.main_flow_updated_at) staleTimes.push(g.main_flow_updated_at);
-      } else if (g.main_flow_status === "live") {
-        liveCount += 1;
-        if (g.main_flow_updated_at) liveTimes.push(g.main_flow_updated_at);
-      }
-    }
+    weightedBenchPctSum += Number(g.benchmark_pct || 0) * weight;
+    weightedPremSum += Number(g.avg_rel_premium_pct || 0) * weight;
   }
 
-  const totalMainYi = liveCount > 0 || staleCount > 0 ? Number(mainSum.toFixed(2)) : null;
-  let mainFlowStatus: GroupSummary["main_flow_status"] = "unavailable";
-  let mainFlowUpdatedAt = "";
+  const otherQuotes = quotes.filter((q) => isOtherSubGroup(q.index_group));
+  let avgRelPremPct = etfCount > 0 ? Number((weightedPremSum / etfCount).toFixed(2)) : 0;
   let directionBias: GroupSummary["direction_bias"] = "NEUTRAL";
 
-  if (totalMainYi !== null) {
-    if (staleCount > 0) {
-      mainFlowStatus = "stale";
-      mainFlowUpdatedAt = staleTimes.sort()[0] || "";
-    } else {
-      mainFlowStatus = "live";
-      mainFlowUpdatedAt = liveTimes.sort()[liveTimes.length - 1] || "";
+  if (otherQuotes.length > 0) {
+    let validPremSum = 0;
+    let validPremCnt = 0;
+    let strongNet = 0;
+    let warnNet = 0;
+
+    for (const q of otherQuotes) {
+      if (Number(q.price || 0) > 0) {
+        validPremSum += Number(q.rel_premium_pct || 0);
+        validPremCnt += 1;
+      }
+      if (q.signal_level === "STRONG") {
+        if (q.signal_direction === "BUY") strongNet += 1;
+        else if (q.signal_direction === "SELL") strongNet -= 1;
+      } else if (q.signal_level === "WARN") {
+        if (q.signal_direction === "BUY") warnNet += 1;
+        else if (q.signal_direction === "SELL") warnNet -= 1;
+      }
     }
-    if (totalMainYi > 1.0) directionBias = "BUY";
-    else if (totalMainYi < -1.0) directionBias = "SELL";
+
+    avgRelPremPct = validPremCnt > 0 ? Number((validPremSum / validPremCnt).toFixed(2)) : 0;
+    if (strongNet !== 0) {
+      directionBias = strongNet > 0 ? "BUY" : "SELL";
+    } else if (warnNet !== 0) {
+      directionBias = warnNet > 0 ? "BUY" : "SELL";
+    }
+  } else {
+    let netBias = 0;
+    for (const g of others) {
+      if (g.direction_bias === "BUY") netBias += 1;
+      else if (g.direction_bias === "SELL") netBias -= 1;
+    }
+    if (netBias !== 0) {
+      directionBias = netBias > 0 ? "BUY" : "SELL";
+    }
   }
 
   const otherSummary: GroupSummary = {
@@ -96,9 +110,7 @@ export function aggregateDisplayGroups(groups: GroupSummary[]): GroupSummary[] {
     active_warn: activeWarn,
     active_strong: activeStrong,
     total_amount_yi: Number(totalAmountYi.toFixed(2)),
-    total_main_yi: totalMainYi,
-    main_flow_status: mainFlowStatus,
-    main_flow_updated_at: mainFlowUpdatedAt,
+    avg_rel_premium_pct: avgRelPremPct,
     direction_bias: directionBias,
   };
 

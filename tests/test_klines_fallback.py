@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 import app.fetchers.klines as klines_mod
-from app.fetchers._sources import reset_eastmoney_cooldown
 from app.fetchers.klines import fetch_single_kline_series
 from app.models import WatchlistItem
 
@@ -23,7 +22,6 @@ ETF_300 = WatchlistItem(
 @pytest.fixture(autouse=True)
 def _clear_kline_cache() -> None:
     klines_mod._KLINE_CACHE.clear()
-    reset_eastmoney_cooldown()
 
 
 @pytest.mark.asyncio
@@ -162,8 +160,7 @@ async def test_history_minute_and_daily_fall_back_to_tencent() -> None:
     }
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if "eastmoney" in request.url.host:
-            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        assert "eastmoney" not in request.url.host
         if "minute/query" in str(request.url):
             return httpx.Response(200, content=json.dumps(tx_min).encode("utf-8"))
         if "fqkline/get" in str(request.url):
@@ -181,7 +178,7 @@ async def test_history_minute_and_daily_fall_back_to_tencent() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         min_rows = await fetch_5day_minute_bars(client, ETF_300)
-        day_rows = await fetch_daily_klines(client, "1.000300", limit=10)
+        day_rows = await fetch_daily_klines(client, "sh000300", limit=10)
 
     # 1505 filtered out, delta computed for 09:31
     assert len(min_rows) == 2
@@ -321,7 +318,7 @@ async def test_multi_period_klines_fall_back_from_tencent_to_sina_including_1w()
 
 
 @pytest.mark.asyncio
-async def test_eastmoney_circuit_breaker_shared_across_realtime_and_history_plus_feishu_shared_client(
+async def test_shared_client_across_realtime_history_and_feishu_never_hits_eastmoney(
     tmp_path,
 ) -> None:
     from app.db import Database
@@ -329,22 +326,22 @@ async def test_eastmoney_circuit_breaker_shared_across_realtime_and_history_plus
     from app.fetchers.realtime import fetch_realtime_quotes
     from app.scheduler import SentinelService
 
-    em_hits = 0
+    seen_hosts: list[str] = []
     feishu_hits = 0
     tx_min = {"data": {"sh510300": {"data": {"date": "20261210", "data": ["0930 4.08 1000 408000.0"]}}}}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal em_hits, feishu_hits
-        if "eastmoney" in request.url.host:
-            em_hits += 1
-            raise httpx.ConnectError("eastmoney unreachable")
+        nonlocal feishu_hits
+        seen_hosts.append(request.url.host)
         if "qt.gtimg.cn" in request.url.host:
             line = 'v_sh510300="1~沪深300ETF~510300~4.080~4.050~4.060~10000~6000~4000~4.080~100~0~0~0~0~0~0~0~0~4.081~100~0~0~0~0~0~0~0~0~~20261210143000~0.030~0.74~4.090~4.050~4.080/10000/4080000~10000~408";'
             return httpx.Response(200, content=line.encode("gbk"))
         if "minute/query" in str(request.url):
             return httpx.Response(200, content=json.dumps(tx_min).encode("utf-8"))
         if "fqkline/get" in str(request.url):
-            return httpx.Response(502, text="tx daily down to test em skip")
+            return httpx.Response(502, text="tx daily down")
+        if "sina.cn" in request.url.host:
+            return httpx.Response(502, text="sina daily down")
         if "open.feishu.cn" in request.url.host:
             feishu_hits += 1
             if request.url.path.endswith("/tenant_access_token/internal"):
@@ -352,7 +349,7 @@ async def test_eastmoney_circuit_breaker_shared_across_realtime_and_history_plus
             return httpx.Response(200, json={"code": 0, "data": {"message_id": "m1"}})
         return httpx.Response(404)
 
-    db = Database(tmp_path / "shared_breaker.db")
+    db = Database(tmp_path / "shared_client.db")
     db.set_config(
         "feishu",
         {"app_id": "cli_x", "app_secret": "sec_x", "receive_id": "ou_x", "receive_id_type": "open_id"},
@@ -360,17 +357,13 @@ async def test_eastmoney_circuit_breaker_shared_across_realtime_and_history_plus
     svc = SentinelService(db, transport=httpx.MockTransport(handler))
     shared_client = svc.get_http_client()
 
-    # 2 consecutive realtime failures trip the unified 30m Eastmoney circuit breaker
-    await fetch_realtime_quotes([ETF_300], client=shared_client)
-    await fetch_realtime_quotes([ETF_300], client=shared_client)
-    assert em_hits == 2
-
-    # Subsequent history minute & daily calls must skip Eastmoney completely (zero extra em_hits)
+    _, _, src = await fetch_realtime_quotes([ETF_300], client=shared_client)
+    assert src == "tencent"
     min_rows = await fetch_5day_minute_bars(shared_client, ETF_300)
-    day_rows = await fetch_daily_klines(shared_client, "1.510300", limit=5)
+    day_rows = await fetch_daily_klines(shared_client, "sh510300", limit=5)
     assert len(min_rows) == 1
     assert day_rows == []
-    assert em_hits == 2
+    assert all("eastmoney" not in h for h in seen_hosts)
 
     # FeishuNotifier reuses svc.get_http_client() without closing it
     ok, err = await svc.notifier.send_test_card()
@@ -404,6 +397,7 @@ async def test_daily_klines_fall_back_to_sina_when_tencent_501() -> None:
     ]
 
     async def handler(request: httpx.Request) -> httpx.Response:
+        assert "eastmoney" not in request.url.host
         if "gtimg.cn" in request.url.host:
             return httpx.Response(501, text="Not Implemented")
         if "sina.cn" in request.url.host:
@@ -411,7 +405,7 @@ async def test_daily_klines_fall_back_to_sina_when_tencent_501() -> None:
         return httpx.Response(500)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        rows = await fetch_daily_klines(client, "1.510500", limit=20)
+        rows = await fetch_daily_klines(client, "sh510500", limit=20)
 
     assert len(rows) == 2
     assert rows[0]["trade_date"] == "2026-12-21"

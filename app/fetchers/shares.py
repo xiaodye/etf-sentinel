@@ -19,7 +19,7 @@ from app.calendar_cn import (
 from app.db import Database
 from app.fetchers._sources import managed_http_client
 from app.fetchers.history import fetch_daily_klines
-from app.models import DailyShareRecord, WatchlistItem, code_to_em_secid
+from app.models import DailyShareRecord, WatchlistItem, code_to_market_code
 
 logger = logging.getLogger(__name__)
 
@@ -202,13 +202,13 @@ async def sync_official_shares(
     kline_map: dict[str, dict[str, dict[str, Any]]] = {}
     base_limit = max(10, backfill_days + 10)
 
-    codes_to_fetch: dict[str, str] = {item.code: item.em_secid for item in enabled}
+    codes_to_fetch: dict[str, str] = {item.code: item.market_code for item in enabled}
     for miss_code in missing_earliest:
         if miss_code not in codes_to_fetch:
-            codes_to_fetch[miss_code] = code_to_em_secid(miss_code)
+            codes_to_fetch[miss_code] = code_to_market_code(miss_code)
 
     async with managed_http_client(client=client, transport=transport) as active_client:
-        for code, secid in codes_to_fetch.items():
+        for code, market_code in codes_to_fetch.items():
             item_limit = base_limit
             earliest_str = missing_earliest.get(code)
             if earliest_str:
@@ -218,7 +218,7 @@ async def sync_official_shares(
                 except ValueError:
                     item_limit = max(base_limit, 60)
             try:
-                kl = await fetch_daily_klines(active_client, secid, limit=item_limit)
+                kl = await fetch_daily_klines(active_client, market_code, limit=item_limit)
                 kline_map[code] = {k["trade_date"]: k for k in kl}
             except Exception as e:
                 logger.warning("Daily kline fetch failed for %s: %s", code, e)

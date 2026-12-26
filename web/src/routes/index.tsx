@@ -167,6 +167,7 @@ function LiveDashboardPage() {
     <section className="space-y-4">
       <ResonanceStrip
         groups={live?.groups || []}
+        quotes={live?.quotes || []}
         selectedGroup={selectedGroup}
         onSelectGroup={handleSelectGroup}
       />

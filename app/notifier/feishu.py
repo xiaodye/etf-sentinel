@@ -201,10 +201,6 @@ class FeishuNotifier:
         total_yi = float(metrics.get("total_amount_yi") or 0.0)
         bid5 = float(metrics.get("bid5_amount_wan") or 0.0)
         ask5 = float(metrics.get("ask5_amount_wan") or 0.0)
-        raw_flow_5m = metrics.get("flow_delta_5m_wan")
-        flow_5m_md = (
-            f"**{float(raw_flow_5m):+.0f} 万**" if raw_flow_5m is not None else "**不可用**"
-        )
 
         # 短窗涨跌指标：优先按触发窗（30s/60s），若均无则回落 5m
         trig_win = str(metrics.get("trigger_window") or ("30s" if abs(pct_30s) > 0 else "60s"))
@@ -249,12 +245,12 @@ class FeishuNotifier:
         detail_lines = [
             f"- **触发说明**：{reason}",
             f"- **短窗成交**：30s **{amt_30s:.0f} 万**（{vr_30s:.2f}x） ｜ 1m **{amt_1m:.0f} 万**（{vr_1m:.2f}x）",
-            f"- **5分钟量价**：成交 **{amt_5m:.0f} 万**（量比 **{vr_5m:.2f}x**） ｜ 5m 主力净流 {flow_5m_md}",
+            f"- **5分钟量价**：成交 **{amt_5m:.0f} 万**（量比 **{vr_5m:.2f}x**）",
             f"- **当日与盘口**：累计成交 **{total_yi:.2f} 亿** ｜ 五档委买 **{bid5:.0f} 万** / 委卖 **{ask5:.0f} 万**",
         ]
         elements.append(
             collapsible_panel_element(
-                "展开盘口五档、5分钟量价与主力明细",
+                "展开盘口五档与 5 分钟量价明细",
                 [{"tag": "markdown", "content": "\n".join(detail_lines)}],
                 expanded=False,
             )

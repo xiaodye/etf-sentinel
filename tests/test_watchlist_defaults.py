@@ -7,7 +7,6 @@ import pytest
 
 from app.config import BENCHMARK_INDICES, DEFAULT_WATCHLIST, LEGACY_DEFAULT_WATCHLIST_CODES
 from app.db import Database
-from app.fetchers._sources import reset_eastmoney_cooldown
 from app.fetchers.realtime import _build_symbol_maps, fetch_realtime_quotes
 from app.models import WatchlistItem
 
@@ -27,6 +26,9 @@ def test_default_watchlist_is_24_national_team_etfs() -> None:
     for item in DEFAULT_WATCHLIST:
         assert item["index_group"] in BENCHMARK_INDICES
         assert item["exchange"] in ("SH", "SZ")
+    for cfg in BENCHMARK_INDICES.values():
+        assert "secid" not in cfg
+        assert "market_code" in cfg
 
 
 def test_db_auto_upgrades_untouched_legacy_watchlist_and_preserves_custom(tmp_path: Path) -> None:
@@ -54,12 +56,11 @@ def test_db_auto_upgrades_untouched_legacy_watchlist_and_preserves_custom(tmp_pa
 
 @pytest.mark.asyncio
 async def test_proxy_group_benchmark_for_mscia50() -> None:
-    reset_eastmoney_cooldown()
     wl = [
         WatchlistItem(code="560050", name="中国A50ETF汇添富", exchange="SH", index_group="MSCIA50"),
     ]
     all_codes, _, bench_lookup = _build_symbol_maps(wl)
-    # MSCIA50 的空 secid 不应生成非法行情代码
+    # MSCIA50 的空 market_code 不应生成非法行情代码
     assert "sh" not in all_codes
     assert "sz" not in all_codes
     assert "MSCIA50" not in bench_lookup.values()
