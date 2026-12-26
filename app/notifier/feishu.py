@@ -8,7 +8,11 @@ from typing import Any, Callable
 import httpx
 
 from app.db import Database
-from app.engine.scoring import action_pattern_label
+from app.engine.scoring import (
+    action_pattern_label,
+    attribution_label,
+    attribution_tag_label,
+)
 from app.fetchers._sources import managed_http_client
 from app.models import AlertRecord
 from app.notifier.cards import (
@@ -81,6 +85,47 @@ def _build_evidence_element(evidence: list[str]) -> dict[str, Any] | None:
         return None
     ev_md = "**🎯 命中证据**\n" + "\n".join(f"- {item}" for item in evidence[:6])
     return {"tag": "markdown", "content": ev_md}
+
+
+def _build_radar_header_tags(
+    tag_color: str,
+    attribution: Any,
+    *,
+    is_resonance: bool,
+    is_strong: bool,
+) -> list[tuple[str, str]]:
+    attr_str = str(attribution) if attribution else "SENTIMENT_PULSE"
+    attr_color = (
+        "red"
+        if attr_str == "NATIONAL_TEAM_LED"
+        else ("blue" if attr_str == "FUTURES_LED" else "orange")
+    )
+    tags: list[tuple[str, str]] = [
+        ("⚡ 极速行情雷达", tag_color),
+        (attribution_tag_label(attr_str), attr_color),
+    ]
+    if is_resonance:
+        tags.append(("多只共振", tag_color))
+    elif is_strong:
+        tags.append(("强脉冲", tag_color))
+    return tags
+
+
+def _build_futures_ref_element(futures_ref: Any) -> dict[str, Any] | None:
+    if not isinstance(futures_ref, dict) or not futures_ref.get("symbol"):
+        return None
+    sym = str(futures_ref["symbol"])
+    pct_60s = float(futures_ref.get("pct_60s") or 0.0)
+    delta_basis = float(futures_ref.get("delta_basis_60s") or 0.0)
+    basis_pct = futures_ref.get("basis_pct")
+    basis_note = f" ｜ 当前基差 {float(basis_pct):+.2f}%" if basis_pct is not None else ""
+    return {
+        "tag": "markdown",
+        "content": (
+            f"**📈 对应期指参考（{sym}）**：60s 涨跌 {signed_pct_md(pct_60s)} ｜ "
+            f"60s 基差变化 {signed_pct_md(delta_basis)}{basis_note}"
+        ),
+    }
 
 
 def _format_ofi_md(ofi: Any) -> str:
@@ -252,15 +297,21 @@ class FeishuNotifier:
         vr_md = f"**{short_vr:.2f}x**" if short_vr > 0 else "**无基线**"
 
         tags: list[tuple[str, str]] = []
+        attribution = metrics.get("attribution")
+        futures_ref = metrics.get("futures_ref")
         if is_fast:
-            tags.append(("⚡ 极速快信号", tag_color))
-            if alert.level == "STRONG":
-                tags.append(("强信号", "red" if alert.direction == "BUY" else tag_color))
+            tags = _build_radar_header_tags(
+                tag_color,
+                attribution,
+                is_resonance=False,
+                is_strong=(alert.level == "STRONG"),
+            )
+            attr_cn = attribution_label(str(attribution) if attribution else None)
             kpis = [
                 (short_label, signed_pct_md(short_pct)),
                 ("当日涨跌", signed_pct_md(pct_chg)),
                 (vr_label, vr_md),
-                ("相对基准溢价", signed_pct_md(rel_prem)),
+                ("雷达归因", f"**{color_md(attr_cn, tag_color)}**"),
             ]
         else:
             tags, _ = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
@@ -279,7 +330,11 @@ class FeishuNotifier:
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
 
-        if not is_fast:
+        if is_fast:
+            fut_el = _build_futures_ref_element(futures_ref)
+            if fut_el is not None:
+                elements.append(fut_el)
+        else:
             ev_el = _build_evidence_element(evidence)
             if ev_el is not None:
                 elements.append(ev_el)
@@ -343,25 +398,22 @@ class FeishuNotifier:
         confidence_score = metrics.get("confidence_score")
         action_pattern = metrics.get("action_pattern")
         evidence: list[str] = list(metrics.get("evidence") or [])
+        attribution = metrics.get("attribution")
+        futures_ref = metrics.get("futures_ref")
 
         if is_fast:
-            dir_cn = {
-                "BUY": color_md("**护盘急拉**", "red"),
-                "SELL": color_md("**跳水急跌**", "green"),
-            }.get(alert.direction, color_md("**巨量分歧**", "orange"))
-            tags: list[tuple[str, str]] = [
-                ("🔥 极速共振", tag_color),
-                ("STRONG", tag_color),
-            ]
+            attr_cn = attribution_label(str(attribution) if attribution else None)
+            tags = _build_radar_header_tags(
+                tag_color, attribution, is_resonance=True, is_strong=True
+            )
             kpis = [
                 ("同步异动", f"**{count} 只**"),
                 ("平均短时涨跌", signed_pct_md(avg_short)),
                 (amt_label, f"**{amt_val:.2f} 亿**"),
-                ("方向定性", dir_cn),
+                ("雷达归因", f"**{color_md(attr_cn, tag_color)}**"),
             ]
         else:
             tags, pat_cn = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
-            dir_color = "red" if alert.direction == "BUY" else ("green" if alert.direction == "SELL" else "orange")
             avg_prem = (
                 round(sum(float(i.get("rel_premium_pct") or 0.0) for i in items) / len(items), 2)
                 if items
@@ -390,7 +442,11 @@ class FeishuNotifier:
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
 
-        if not is_fast:
+        if is_fast:
+            fut_el = _build_futures_ref_element(futures_ref)
+            if fut_el is not None:
+                elements.append(fut_el)
+        else:
             ev_el = _build_evidence_element(evidence)
             if ev_el is not None:
                 elements.append(ev_el)

@@ -119,7 +119,9 @@ LARGE_CAP_GROUPS: frozenset[str] = frozenset(
 
 # 默认信号阈值配置（可在 Web 看板实时修改并持久落盘）
 DEFAULT_THRESHOLDS: dict[str, Any] = {
-    # 极速急拉/急跌快信号阈值（双轨 A）
+    # 轨道 2 极速行情雷达阈值（30s/60s，流动性自适应成交保底 + 自动归因）
+    "enable_radar_resonance_push": True,
+    "enable_radar_single_push": False,
     "enable_fast_push": True,
     "fast_pct_30s_large": 0.30,
     "fast_pct_60s_large": 0.45,

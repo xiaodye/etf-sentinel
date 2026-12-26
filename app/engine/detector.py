@@ -17,12 +17,20 @@ from app.config import INDEX_FUTURES_MAP, LARGE_CAP_GROUPS
 from app.db import Database
 from app.engine.scoring import (
     action_pattern_label,
+    attribution_label,
     classify_microstructure,
     compute_resonance_confidence,
     pick_dominant_pattern,
     score_national_team_signal,
 )
-from app.models import ActionPattern, AlertRecord, FuturesCausality, FuturesQuote, RealtimeQuote
+from app.models import (
+    ActionPattern,
+    AlertRecord,
+    FuturesCausality,
+    FuturesQuote,
+    RadarAttribution,
+    RealtimeQuote,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -527,8 +535,15 @@ class AnomalyDetector:
         fast_vol_ratio = float(thresholds.get("fast_vol_ratio", 2.0))
         fast_min_30s = float(thresholds.get("fast_min_amount_30s_wan", 300.0))
         fast_min_1m = float(thresholds.get("fast_min_amount_1m_wan", 500.0))
-        has_floor_amt = (q.amount_30s_wan >= fast_min_30s) or (q.amount_1m_wan >= fast_min_1m)
-        if not has_floor_amt:
+        # 流动性自适应成交保底：防止高流动性主龙头因固定 300 万噪点误触极速雷达；
+        # 12s–19s 期间 eff_base_1m 尚未就绪（为 0），此时只采信 30s 自适应门槛避免绕过
+        adaptive_floor_30s = max(fast_min_30s, (eff_base_30s / 10000.0) * 0.8)
+        adaptive_floor_1m = max(fast_min_1m, (eff_base_1m / 10000.0) * 0.8)
+        has_floor_30s = q.amount_30s_wan >= adaptive_floor_30s
+        has_floor_1m = (eff_base_1m > 0 or eff_base_30s <= 0) and (
+            q.amount_1m_wan >= adaptive_floor_1m
+        )
+        if not (has_floor_30s or has_floor_1m):
             return None
 
         short_vol_ratio = max(q.vol_ratio_30s, q.vol_ratio_1m)
@@ -611,18 +626,23 @@ class AnomalyDetector:
     def _mark_fired(self, key: str, now: datetime) -> None:
         self._cooldowns[key] = now
 
-    def _mark_single_direction_cooldowns(
-        self, code: str, direction: str, now: datetime, *, include_strong: bool
+    def _mark_track_single_cooldown(
+        self,
+        track_prefix: Literal["RADAR:SINGLE", "NT:SINGLE"],
+        code: str,
+        direction: str,
+        now: datetime,
+        *,
+        include_strong: bool,
     ) -> None:
-        self._mark_fired(f"FAST:{code}:{direction}:WARN", now)
-        self._mark_fired(f"NT:SINGLE:{code}:{direction}:WARN", now)
+        """双轨冷却严格隔离：每条轨道只写入自身命名空间冷却键，绝不锁死另一轨道"""
+        self._mark_fired(f"{track_prefix}:{code}:{direction}:WARN", now)
         if include_strong:
-            self._mark_fired(f"FAST:{code}:{direction}:STRONG", now)
-            self._mark_fired(f"NT:SINGLE:{code}:{direction}:STRONG", now)
+            self._mark_fired(f"{track_prefix}:{code}:{direction}:STRONG", now)
 
     def _can_fire_single(
         self,
-        track_prefix: Literal["FAST", "NT:SINGLE"],
+        track_prefix: Literal["RADAR:SINGLE", "NT:SINGLE"],
         code: str,
         direction: str,
         level: Literal["WARN", "STRONG"],
@@ -638,11 +658,103 @@ class AnomalyDetector:
             return False
         return True
 
+    def _resolve_radar_attribution(
+        self,
+        codes: list[str],
+        groups: list[str],
+        direction: str,
+        now: datetime,
+        quote_map: dict[str, RealtimeQuote],
+    ) -> RadarAttribution:
+        """轨道 2 极速行情雷达自动归因：国家队ETF主导 / 期指宏观主导 / 情绪消息脉冲"""
+        code_set = set(codes)
+        group_set = set(groups)
+        dir_sign = 1 if direction == "BUY" else (-1 if direction == "SELL" else 0)
+
+        # 1) 近 60s 内同向存在轨道 1 国家队指纹信号
+        for trig in self._recent_triggers.values():
+            if trig.direction != direction:
+                continue
+            if (now - trig.ts).total_seconds() > 60:
+                continue
+            if trig.code in code_set or trig.index_group in group_set:
+                return "NATIONAL_TEAM_LED"
+
+        # 2) 真 IOPV 同向显著跃迁 (>= 0.12%) 且期现因果为 ETF_LED
+        if dir_sign != 0:
+            for c in code_set:
+                q = quote_map.get(c)
+                if q is None:
+                    continue
+                if (
+                    q.premium_source == "iopv"
+                    and (q.delta_prem_60s * dir_sign) >= 0.12
+                    and self.latest_group_causality.get(q.index_group) == "ETF_LED"
+                ):
+                    return "NATIONAL_TEAM_LED"
+
+        # 3) 涉及分组期指处于 FUTURES_LED
+        if any(self.latest_group_causality.get(g) == "FUTURES_LED" for g in group_set):
+            return "FUTURES_LED"
+
+        return "SENTIMENT_PULSE"
+
+    def _build_futures_ref(self, groups: list[str]) -> dict[str, Any] | None:
+        """提取涉及分组对应的主力股指期货 60s 表现与基差变化参考（优先选择期指主导或现货主导驱动组）"""
+        priority_order = {"FUTURES_LED": 0, "ETF_LED": 1, "SYNC": 2, "UNAVAILABLE": 3}
+        ranked = sorted(
+            groups,
+            key=lambda g: (
+                priority_order.get(self.latest_group_causality.get(g, "UNAVAILABLE"), 3),
+                0 if g == "HS300" else 1,
+                g,
+            ),
+        )
+        for g in ranked:
+            cfg = INDEX_FUTURES_MAP.get(g)
+            if not cfg:
+                continue
+            fq = self.latest_futures.get(cfg["symbol"])
+            if fq is not None and fq.price > 0:
+                return {
+                    "symbol": fq.symbol,
+                    "name": fq.name,
+                    "index_group": g,
+                    "pct_30s": fq.pct_30s,
+                    "pct_60s": fq.pct_60s,
+                    "basis_pct": fq.basis_pct,
+                    "delta_basis_60s": fq.delta_basis_60s,
+                }
+        return None
+
+    def _build_radar_context(
+        self,
+        codes: list[str],
+        groups: list[str],
+        direction: str,
+        now: datetime,
+        quote_map: dict[str, RealtimeQuote],
+    ) -> tuple[str, dict[str, Any]]:
+        """统一构建轨道 2 雷达归因标签、期现因果状态与对应期指参考"""
+        attr = self._resolve_radar_attribution(codes, groups, direction, now, quote_map)
+        attr_cn = attribution_label(attr)
+        fut_ref = self._build_futures_ref(groups)
+        causal_group = (fut_ref or {}).get("index_group") or (groups[0] if groups else "")
+        causality = self.latest_group_causality.get(str(causal_group), "UNAVAILABLE")
+        extra: dict[str, Any] = {
+            "attribution": attr,
+            "futures_causality": causality,
+        }
+        if fut_ref is not None:
+            extra["futures_ref"] = fut_ref
+        return attr_cn, extra
+
     def _try_emit_resonance(
         self,
         *,
         cd_key: str,
         extra_cd_keys: list[str] | None,
+        track_single_prefix: Literal["RADAR:SINGLE", "NT:SINGLE"],
         strong_cd: float,
         now: datetime,
         trade_date: str,
@@ -664,7 +776,9 @@ class AnomalyDetector:
             self._mark_fired(k, now)
         for t in trigs:
             resonance_covered.add((t.code, direction))
-            self._mark_single_direction_cooldowns(t.code, direction, now, include_strong=True)
+            self._mark_track_single_cooldown(
+                track_single_prefix, t.code, direction, now, include_strong=True
+            )
         metrics = self._build_resonance_metrics(trigs, signal_track=signal_track, groups=groups)
         if extra_metrics:
             metrics.update(extra_metrics)
@@ -1262,23 +1376,29 @@ class AnomalyDetector:
                     if q.code not in fast_single_candidates:
                         q.signal_direction = direction
 
-        resonance_covered: set[tuple[str, str]] = set()
+        quote_map = {q.code: q for q in quotes}
+        radar_resonance_covered: set[tuple[str, str]] = set()
+        nt_resonance_covered: set[tuple[str, str]] = set()
 
-        # -------- 优先检测 1：极速共振聚合（同轮或 60s 内多只同步急拉/急跌） --------
+        # -------- 轨道 2：极速行情雷达共振聚合（独立 RADAR: 冷却空间 + 自动归因） --------
         if evaluate_alerts and self._recent_fast_triggers:
             fast_cross_covered: set[tuple[str, str]] = set()
             fast_by_dir: dict[str, list[ActiveTrigger]] = {}
             for trig in self._recent_fast_triggers.values():
                 fast_by_dir.setdefault(trig.direction, []).append(trig)
 
-            # 1a) 跨指数极速共振（>= 3 只且跨 >= 2 组）优先合并为单张全池强卡，并同步冷却涉及组的同组共振键
+            # 2a) 跨指数极速共振（>= 3 只且跨 >= 2 组）
             for direction, trigs in fast_by_dir.items():
                 groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
                     dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    attr_cn, extra_m = self._build_radar_context(
+                        [t.code for t in trigs], groups, direction, now, quote_map
+                    )
                     al = self._try_emit_resonance(
-                        cd_key=f"FAST_RES:CROSS:{direction}",
-                        extra_cd_keys=[f"FAST_RES:GROUP:{g}:{direction}" for g in groups],
+                        cd_key=f"RADAR:CROSS:{direction}",
+                        extra_cd_keys=[f"RADAR:GROUP:{g}:{direction}" for g in groups],
+                        track_single_prefix="RADAR:SINGLE",
                         strong_cd=strong_cd,
                         now=now,
                         trade_date=trade_date,
@@ -1287,21 +1407,22 @@ class AnomalyDetector:
                         index_group="ALL",
                         signal_track="fast",
                         trigs=trigs,
-                        title=f"【极速共振·全池】{len(trigs)}只宽基{dir_cn}",
-                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn: (
-                            f"覆盖 {', '.join(g)} 共 {n} 只宽基同步{d}，"
+                        title=f"⚡ 【极速行情雷达·全池】{len(trigs)}只宽基{dir_cn}（{attr_cn}）",
+                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn, a=attr_cn: (
+                            f"归因：{a} · 覆盖 {', '.join(g)} 共 {n} 只宽基{d}，"
                             f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%，"
                             f"1分钟合计成交 {m['total_1m_yi']:.2f} 亿元。"
                         ),
                         groups=groups,
-                        resonance_covered=resonance_covered,
+                        resonance_covered=radar_resonance_covered,
+                        extra_metrics=extra_m,
                     )
                     if al is not None:
                         new_alerts.append(al)
                         for t in trigs:
                             fast_cross_covered.add((t.code, direction))
 
-            # 1b) 同指数极速共振（>= 2 只同组同向，未被全池极速共振覆盖的标的）
+            # 2b) 同指数极速共振（>= 2 只同组同向，未被全池极速共振覆盖的标的）
             fast_by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
             for trig in self._recent_fast_triggers.values():
                 if (trig.code, trig.direction) in fast_cross_covered:
@@ -1311,10 +1432,14 @@ class AnomalyDetector:
             for (grp, direction), trigs in fast_by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
                     dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    attr_cn, extra_m = self._build_radar_context(
+                        [t.code for t in trigs], [grp], direction, now, quote_map
+                    )
                     names_str = " / ".join(f"{t.name}({t.pct_30s:+.2f}%)" for t in trigs)
                     al = self._try_emit_resonance(
-                        cd_key=f"FAST_RES:GROUP:{grp}:{direction}",
+                        cd_key=f"RADAR:GROUP:{grp}:{direction}",
                         extra_cd_keys=None,
+                        track_single_prefix="RADAR:SINGLE",
                         strong_cd=strong_cd,
                         now=now,
                         trade_date=trade_date,
@@ -1323,18 +1448,19 @@ class AnomalyDetector:
                         index_group=grp,
                         signal_track="fast",
                         trigs=trigs,
-                        title=f"【极速共振·{grp}】{len(trigs)}只{dir_cn}",
-                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, ns=names_str: (
-                            f"60秒内 {g} 组 {n} 只核心宽基{d}，"
+                        title=f"⚡ 【极速行情雷达·{grp}】{len(trigs)}只{dir_cn}（{attr_cn}）",
+                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, a=attr_cn, ns=names_str: (
+                            f"归因：{a} · 60秒内 {g} 组 {n} 只宽基{d}，"
                             f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%：{ns}"
                         ),
                         groups=None,
-                        resonance_covered=resonance_covered,
+                        resonance_covered=radar_resonance_covered,
+                        extra_metrics=extra_m,
                     )
                     if al is not None:
                         new_alerts.append(al)
 
-        # -------- 优先检测 2：国家队指纹强共振（轨道 1，180s 聚合窗，仅吸纳 score >= nt_warn_score） --------
+        # -------- 轨道 1：国家队指纹强共振（独立 NT: 冷却空间，180s 聚合窗） --------
         if evaluate_alerts and self._recent_triggers:
             by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
@@ -1353,6 +1479,7 @@ class AnomalyDetector:
                     al = self._try_emit_resonance(
                         cd_key=f"NT:GROUP:{grp}:{direction}",
                         extra_cd_keys=None,
+                        track_single_prefix="NT:SINGLE",
                         strong_cd=strong_cd,
                         now=now,
                         trade_date=trade_date,
@@ -1367,7 +1494,7 @@ class AnomalyDetector:
                             f"5分钟合计成交 {m['total_5m_yi']} 亿元：{ns}"
                         ),
                         groups=None,
-                        resonance_covered=resonance_covered,
+                        resonance_covered=nt_resonance_covered,
                         extra_metrics={
                             "confidence_score": res_score,
                             "action_pattern": dom_pattern,
@@ -1391,6 +1518,7 @@ class AnomalyDetector:
                     al = self._try_emit_resonance(
                         cd_key=f"NT:CROSS:{direction}",
                         extra_cd_keys=None,
+                        track_single_prefix="NT:SINGLE",
                         strong_cd=strong_cd,
                         now=now,
                         trade_date=trade_date,
@@ -1405,7 +1533,7 @@ class AnomalyDetector:
                             f"5分钟合计成交 {m['total_5m_yi']} 亿元。"
                         ),
                         groups=groups,
-                        resonance_covered=resonance_covered,
+                        resonance_covered=nt_resonance_covered,
                         extra_metrics={
                             "confidence_score": res_score,
                             "action_pattern": dom_pattern,
@@ -1415,133 +1543,128 @@ class AnomalyDetector:
                     if al is not None:
                         new_alerts.append(al)
 
-        # -------- 单只信号发射（双轨去重 + 按方向严格隔离冷却） --------
-        all_single_codes = list(
-            dict.fromkeys([*fast_single_candidates.keys(), *vol_single_candidates.keys()])
-        )
-        for code in all_single_codes:
-            fast_entry = fast_single_candidates.get(code)
-            vol_entry = vol_single_candidates.get(code)
-
-            # 若同轮双轨均触发，按严重级别优先单发一张（同级优先快信号）
-            choose_fast = fast_entry is not None and (
-                vol_entry is None
-                or fast_entry[1].level == "STRONG"
-                or vol_entry[1].level != "STRONG"
+        # -------- 单只信号独立发射：两轨完全解耦，互不拦截冷却 --------
+        for q, match, pct_5m in fast_single_candidates.values():
+            if (q.code, match.direction) in radar_resonance_covered:
+                continue
+            cd_time = strong_cd if match.level == "STRONG" else fast_cd
+            if not self._can_fire_single(
+                "RADAR:SINGLE", q.code, match.direction, match.level, cd_time, strong_cd, now
+            ):
+                continue
+            self._mark_track_single_cooldown(
+                "RADAR:SINGLE",
+                q.code,
+                match.direction,
+                now,
+                include_strong=(match.level == "STRONG"),
             )
 
-            if choose_fast and fast_entry is not None:
-                q, match, pct_5m = fast_entry
-                if (q.code, match.direction) in resonance_covered:
-                    continue
-                cd_time = strong_cd if match.level == "STRONG" else fast_cd
-                if not self._can_fire_single(
-                    "FAST", q.code, match.direction, match.level, cd_time, strong_cd, now
-                ):
-                    continue
-                self._mark_single_direction_cooldowns(
-                    q.code, match.direction, now, include_strong=(match.level == "STRONG")
-                )
-
-                action_cn = "极速急拉" if match.direction == "BUY" else "极速急跌"
-                win_cn = "30秒" if match.trigger_window == "30s" else "60秒"
-                tag = f"{win_cn}{action_cn}"
-                new_alerts.append(
-                    AlertRecord(
-                        ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+            attr_cn, radar_ctx = self._build_radar_context(
+                [q.code], [q.index_group], match.direction, now, quote_map
+            )
+            action_cn = "极速急拉" if match.direction == "BUY" else "极速跳水"
+            win_cn = "30秒" if match.trigger_window == "30s" else "60秒"
+            tag = f"{win_cn}{action_cn}"
+            extra_fast: dict[str, Any] = {
+                "trigger_window": match.trigger_window,
+                "trigger_pct": match.trigger_pct,
+                "threshold_pct": match.threshold_pct,
+                "slope_ratio": match.slope_ratio,
+                "short_vol_ratio": match.short_vol_ratio,
+                "no_baseline": match.no_baseline,
+                **radar_ctx,
+            }
+            new_alerts.append(
+                AlertRecord(
+                    ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    trade_date=trade_date,
+                    level=match.level,
+                    direction=match.direction,
+                    category="FAST_SINGLE",
+                    index_group=q.index_group,
+                    codes=[q.code],
+                    title=f"⚡ 【极速行情雷达】{q.name}({q.code}) · {tag}",
+                    summary=(
+                        f"归因：{attr_cn} · {match.reason}；现价 {q.price:.3f}（当日 {q.pct_chg:+.2f}%，"
+                        f"{'真IOPV折溢价' if q.premium_source == 'iopv' else '代理溢价'} "
+                        f"{q.effective_premium_pct:+.2f}%）。"
+                    ),
+                    metrics=self._build_single_metrics(
+                        q,
                         trade_date=trade_date,
-                        level=match.level,
-                        direction=match.direction,
-                        category="FAST_SINGLE",
-                        index_group=q.index_group,
-                        codes=[q.code],
-                        title=f"⚡ {q.name}({q.code}) · {tag}",
-                        summary=(
-                            f"{match.reason}；现价 {q.price:.3f}（当日 {q.pct_chg:+.2f}%，"
-                            f"{'真IOPV折溢价' if q.premium_source == 'iopv' else '代理溢价'} "
-                            f"{q.effective_premium_pct:+.2f}%）。"
-                        ),
-                        metrics=self._build_single_metrics(
-                            q,
-                            trade_date=trade_date,
-                            now=now,
-                            pct_5m=pct_5m,
-                            signal_track="fast",
-                            trigger_reason=match.reason,
-                            extra={
-                                "trigger_window": match.trigger_window,
-                                "trigger_pct": match.trigger_pct,
-                                "threshold_pct": match.threshold_pct,
-                                "slope_ratio": match.slope_ratio,
-                                "short_vol_ratio": match.short_vol_ratio,
-                                "no_baseline": match.no_baseline,
-                            },
-                        ),
-                    )
+                        now=now,
+                        pct_5m=pct_5m,
+                        signal_track="fast",
+                        trigger_reason=match.reason,
+                        extra=extra_fast,
+                    ),
                 )
-            elif vol_entry is not None:
-                q, vol_match = vol_entry
-                if (q.code, vol_match.direction) in resonance_covered:
-                    continue
-                cd_time = strong_cd if vol_match.level == "STRONG" else warn_cd
-                if not self._can_fire_single(
-                    "NT:SINGLE",
-                    q.code,
-                    vol_match.direction,
-                    vol_match.level,
-                    cd_time,
-                    strong_cd,
-                    now,
-                ):
-                    continue
-                self._mark_single_direction_cooldowns(
-                    q.code,
-                    vol_match.direction,
-                    now,
-                    include_strong=(vol_match.level == "STRONG"),
-                )
+            )
 
-                pat_cn = action_pattern_label(vol_match.action_pattern)
-                tag = "国家队强指纹" if vol_match.level == "STRONG" else "国家队线索"
-                prem_label = "真IOPV折溢价" if q.premium_source == "iopv" else "代理溢价"
-                reason = (
-                    f"置信度 {vol_match.confidence_score}/100 · {pat_cn}；"
-                    f"5m量比 {q.vol_ratio_5m}x（1m {q.vol_ratio_1m}x），"
-                    f"{prem_label} {q.effective_premium_pct:+.2f}%"
-                )
-                gm = self.latest_group_metrics.get(q.index_group) or {}
-                new_alerts.append(
-                    AlertRecord(
-                        ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+        for q, vol_match in vol_single_candidates.values():
+            if (q.code, vol_match.direction) in nt_resonance_covered:
+                continue
+            cd_time = strong_cd if vol_match.level == "STRONG" else warn_cd
+            if not self._can_fire_single(
+                "NT:SINGLE",
+                q.code,
+                vol_match.direction,
+                vol_match.level,
+                cd_time,
+                strong_cd,
+                now,
+            ):
+                continue
+            self._mark_track_single_cooldown(
+                "NT:SINGLE",
+                q.code,
+                vol_match.direction,
+                now,
+                include_strong=(vol_match.level == "STRONG"),
+            )
+
+            pat_cn = action_pattern_label(vol_match.action_pattern)
+            tag = "国家队强指纹" if vol_match.level == "STRONG" else "国家队线索"
+            prem_label = "真IOPV折溢价" if q.premium_source == "iopv" else "代理溢价"
+            reason = (
+                f"置信度 {vol_match.confidence_score}/100 · {pat_cn}；"
+                f"5m量比 {q.vol_ratio_5m}x（1m {q.vol_ratio_1m}x），"
+                f"{prem_label} {q.effective_premium_pct:+.2f}%"
+            )
+            gm = self.latest_group_metrics.get(q.index_group) or {}
+            new_alerts.append(
+                AlertRecord(
+                    ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                    trade_date=trade_date,
+                    level=vol_match.level,
+                    direction=vol_match.direction,
+                    category="SINGLE",
+                    index_group=q.index_group,
+                    codes=[q.code],
+                    title=f"🏦 【{tag}·{pat_cn}】{q.name}({q.code})",
+                    summary=(
+                        f"置信度 {vol_match.confidence_score}/100（{pat_cn}），"
+                        f"5m成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
+                        f"1m量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
+                        f"{prem_label} {q.effective_premium_pct:+.2f}%）。"
+                    ),
+                    metrics=self._build_single_metrics(
+                        q,
                         trade_date=trade_date,
-                        level=vol_match.level,
-                        direction=vol_match.direction,
-                        category="SINGLE",
-                        index_group=q.index_group,
-                        codes=[q.code],
-                        title=f"🏦 【{tag}·{pat_cn}】{q.name}({q.code})",
-                        summary=(
-                            f"置信度 {vol_match.confidence_score}/100（{pat_cn}），"
-                            f"5m成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
-                            f"1m量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
-                            f"{prem_label} {q.effective_premium_pct:+.2f}%）。"
-                        ),
-                        metrics=self._build_single_metrics(
-                            q,
-                            trade_date=trade_date,
-                            now=now,
-                            pct_5m=vol_match.pct_5m,
-                            signal_track="volume",
-                            trigger_reason=reason,
-                            extra={
-                                "action_pattern": vol_match.action_pattern,
-                                "confidence_score": vol_match.confidence_score,
-                                "evidence": vol_match.evidence,
-                                "secondary_share_surge": gm.get("secondary_share_surge"),
-                            },
-                        ),
-                    )
+                        now=now,
+                        pct_5m=vol_match.pct_5m,
+                        signal_track="volume",
+                        trigger_reason=reason,
+                        extra={
+                            "action_pattern": vol_match.action_pattern,
+                            "confidence_score": vol_match.confidence_score,
+                            "evidence": vol_match.evidence,
+                            "secondary_share_surge": gm.get("secondary_share_surge"),
+                        },
+                    ),
                 )
+            )
 
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks

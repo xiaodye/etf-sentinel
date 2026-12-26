@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from app.config import INDEX_FUTURES_MAP
-from app.models import ActionPattern, FuturesCausality, RealtimeQuote
+from app.models import ActionPattern, FuturesCausality, RadarAttribution, RealtimeQuote
 
 ACTION_PATTERN_LABELS: dict[ActionPattern, str] = {
     "SWEEP_BUY": "扫货急拉",
@@ -15,11 +15,35 @@ ACTION_PATTERN_LABELS: dict[ActionPattern, str] = {
     "DIVERGENCE": "巨量分歧",
 }
 
+ATTRIBUTION_LABELS: dict[RadarAttribution, str] = {
+    "NATIONAL_TEAM_LED": "国家队ETF主导",
+    "FUTURES_LED": "期指/宏观主导",
+    "SENTIMENT_PULSE": "情绪/消息脉冲",
+}
+
+ATTRIBUTION_TAG_LABELS: dict[RadarAttribution, str] = {
+    "NATIONAL_TEAM_LED": "国家队ETF主导",
+    "FUTURES_LED": "期指主导",
+    "SENTIMENT_PULSE": "情绪脉冲",
+}
+
 
 def action_pattern_label(pattern: str | None) -> str:
     if not pattern:
         return "放量异动"
     return ACTION_PATTERN_LABELS.get(pattern, "放量异动")  # type: ignore[arg-type]
+
+
+def attribution_label(attr: str | None) -> str:
+    if not attr:
+        return "情绪/消息脉冲"
+    return ATTRIBUTION_LABELS.get(attr, "情绪/消息脉冲")  # type: ignore[arg-type]
+
+
+def attribution_tag_label(attr: str | None) -> str:
+    if not attr:
+        return "情绪脉冲"
+    return ATTRIBUTION_TAG_LABELS.get(attr, "情绪脉冲")  # type: ignore[arg-type]
 
 
 @dataclass

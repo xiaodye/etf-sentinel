@@ -628,11 +628,13 @@ class SentinelService:
             for h_rec in health_alerts:
                 await self._dispatch_health_alert(h_rec, muted)
 
-            # 处理新产生的盘中异动告警
+            # 处理新产生的盘中异动告警（4 路独立高信噪比推送开关路由）
             thresholds = self.db.get_thresholds()
             for al in alerts:
-                if al.category in ("FAST_SINGLE", "FAST_RESONANCE"):
-                    should_push = bool(thresholds.get("enable_fast_push", True))
+                if al.category == "FAST_RESONANCE":
+                    should_push = bool(thresholds.get("enable_radar_resonance_push", True))
+                elif al.category == "FAST_SINGLE":
+                    should_push = bool(thresholds.get("enable_radar_single_push", False))
                 else:
                     should_push = (
                         (al.level == "STRONG" and bool(thresholds.get("enable_nt_strong_push", True)))
