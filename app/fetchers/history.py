@@ -10,12 +10,15 @@ from app.db import Database
 from app.fetchers._sources import (
     EM_HEADERS,
     EM_KLINE_URL,
+    SINA_KLINE_HEADERS,
+    SINA_KLINE_URL,
     TENCENT_5DAY_MINUTE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
     TENCENT_MINUTE_URL,
     DailyKlineRow,
     MinuteBarRow,
+    calc_pct_chg,
     managed_http_client,
     parse_tencent_kline_rows,
     parse_tencent_prec,
@@ -213,7 +216,61 @@ async def fetch_daily_klines(
                 for bar in parsed
             ]
     except Exception as e:
-        logger.warning("Tencent daily klines failed for %s: %s, trying fallback", secid, e)
+        logger.warning("Tencent daily klines failed for %s: %s, trying Sina fallback", secid, e)
+
+    try:
+        resp = await client.get(
+            SINA_KLINE_URL,
+            params={"symbol": market_code, "scale": "240", "ma": "no", "datalen": str(limit)},
+            headers=SINA_KLINE_HEADERS,
+            timeout=6.0,
+        )
+        resp.raise_for_status()
+        raw_rows = resp.json()
+        if isinstance(raw_rows, list) and raw_rows:
+            out_sina: list[DailyKlineRow] = []
+            prev_close: float | None = None
+            for row in raw_rows:
+                if not isinstance(row, dict):
+                    continue
+                td = str(row.get("day", "")).strip()[:10]
+                if not td:
+                    continue
+                try:
+                    open_p = float(row["open"])
+                    close_p = float(row["close"])
+                    high_p = float(row["high"])
+                    low_p = float(row["low"])
+                    vol_shares = float(row["volume"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                raw_amt = row.get("amount")
+                amt_yuan = 0.0
+                if raw_amt is not None:
+                    try:
+                        amt_yuan = float(raw_amt)
+                    except (TypeError, ValueError):
+                        amt_yuan = 0.0
+                if amt_yuan <= 0.0:
+                    amt_yuan = vol_shares * ((high_p + low_p + close_p) / 3.0)
+                out_sina.append(
+                    {
+                        "trade_date": td,
+                        "open": open_p,
+                        "close": close_p,
+                        "high": high_p,
+                        "low": low_p,
+                        "volume": vol_shares,
+                        "amount": round(amt_yuan, 2),
+                        "turnover_yi": round(amt_yuan / 1e8, 2),
+                        "pct_chg": calc_pct_chg(close_p, open_p, prev_close),
+                    }
+                )
+                prev_close = close_p
+            if out_sina:
+                return out_sina
+    except Exception as e:
+        logger.warning("Sina daily klines fallback failed for %s: %s", secid, e)
 
     if try_acquire_eastmoney():
         params = {

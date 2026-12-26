@@ -276,7 +276,7 @@ async def test_service_and_api_share_injected_mock_transport_end_to_end(
     kline_resp = client.get("/api/klines/510300?period=1d&limit=60")
     assert kline_resp.status_code == 200
     assert len(kline_resp.json()["bars"]) == 1
-    assert "ifzq.gtimg.cn" in seen_hosts
+    assert "web.ifzq.gtimg.cn" in seen_hosts
     assert "query.sse.com.cn" in seen_hosts
 
 
@@ -378,3 +378,44 @@ async def test_eastmoney_circuit_breaker_shared_across_realtime_and_history_plus
     assert feishu_hits == 2
     assert shared_client.is_closed is False
     await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_daily_klines_fall_back_to_sina_when_tencent_501() -> None:
+    from app.fetchers.history import fetch_daily_klines
+
+    sina_payload = [
+        {
+            "day": "2026-12-21",
+            "open": "6.300",
+            "high": "6.420",
+            "low": "6.280",
+            "close": "6.400",
+            "volume": "500000000",
+        },
+        {
+            "day": "2026-12-22",
+            "open": "6.400",
+            "high": "6.500",
+            "low": "6.350",
+            "close": "6.464",
+            "volume": "480000000",
+        },
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "gtimg.cn" in request.url.host:
+            return httpx.Response(501, text="Not Implemented")
+        if "sina.cn" in request.url.host:
+            return httpx.Response(200, content=json.dumps(sina_payload).encode("utf-8"))
+        return httpx.Response(500)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await fetch_daily_klines(client, "1.510500", limit=20)
+
+    assert len(rows) == 2
+    assert rows[0]["trade_date"] == "2026-12-21"
+    assert rows[0]["close"] == 6.4
+    assert rows[1]["trade_date"] == "2026-12-22"
+    assert rows[1]["close"] == 6.464
+    assert rows[1]["pct_chg"] == pytest.approx(1.0)
