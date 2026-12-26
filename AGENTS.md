@@ -3,7 +3,7 @@
 Start every change on a new branch off up-to-date `main`, open a pull request to `main`, and merge through the PR. Never edit or commit directly on `main` — every push to `main` automatically deploys to the Mac Mini production container via `.github/workflows/ci-cd.yml`.
 
 - **Chinese PR description**: Write every PR body in Chinese with three explicit sections: **改了什么**, **为什么改**, and **怎么验证**.
-- **Local scratch isolation**: `.scratch/` is intentionally absent from `.gitignore` and stays untracked locally; stage tracked paths explicitly (e.g. `git add app/ tests/ web/`) instead of `git add -A`.
+- **Specs & issues tracking**: Feature specs and numbered issues live under `.scratch/<feature-slug>/` and are committed to git; keep each file's `Status:` and checkboxes updated as work lands.
 
 ## Verification
 
