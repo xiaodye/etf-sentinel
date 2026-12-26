@@ -5,6 +5,7 @@ import { sentinelApi } from "../lib/api";
 import {
   ashareTextClass,
   describeAlertCategory,
+  extractAlertShortMetrics,
   fmtSigned,
   getSignalVisualStyle,
 } from "../lib/format";
@@ -22,12 +23,6 @@ const FILTER_OPTIONS: Array<{ key: AlertLevelFilter; label: string }> = [
   { key: "WARN", label: "单只异动 (WARN)" },
   { key: "HEALTH", label: "系统健康" },
 ];
-
-function readNumericMetric(metrics: Record<string, unknown>, key: string): number | null {
-  const raw = metrics[key];
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  return null;
-}
 
 export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
   const {
@@ -105,22 +100,10 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
             {alerts.map((a) => {
               const style = getSignalVisualStyle(a.level, a.direction);
               const cat = describeAlertCategory(a.category, a.direction, a.metrics);
-              const m = a.metrics || {};
-              const pct30s = readNumericMetric(m, "pct_30s") ?? readNumericMetric(m, "avg_pct_30s");
-              const pct60s = readNumericMetric(m, "pct_60s") ?? readNumericMetric(m, "avg_pct_60s");
-              const vr30s = readNumericMetric(m, "vol_ratio_30s");
-              const vr1m = readNumericMetric(m, "vol_ratio_1m");
-              const vr5m = readNumericMetric(m, "vol_ratio_5m");
-              const shortVr =
-                vr30s !== null || vr1m !== null
-                  ? Math.max(vr30s ?? 0, vr1m ?? 0)
-                  : vr5m;
-
+              const shortM = extractAlertShortMetrics(a.metrics);
               const hasShortMetrics =
                 a.level !== "HEALTH" &&
-                ((pct30s !== null && pct30s !== 0) ||
-                  (pct60s !== null && pct60s !== 0) ||
-                  (shortVr !== null && shortVr > 0));
+                (shortM.pct30s !== null || shortM.pct60s !== null || shortM.volRatio !== null);
 
               return (
                 <div
@@ -175,27 +158,27 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
 
                   {hasShortMetrics && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
-                      {pct30s !== null && pct30s !== 0 && (
+                      {shortM.pct30s !== null && (
                         <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
                           30s涨跌{" "}
-                          <strong className={`font-mono ${ashareTextClass(pct30s)}`}>
-                            {fmtSigned(pct30s, 2, "%")}
+                          <strong className={`font-mono ${ashareTextClass(shortM.pct30s)}`}>
+                            {fmtSigned(shortM.pct30s, 2, "%")}
                           </strong>
                         </span>
                       )}
-                      {pct60s !== null && pct60s !== 0 && (
+                      {shortM.pct60s !== null && (
                         <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
                           60s涨跌{" "}
-                          <strong className={`font-mono ${ashareTextClass(pct60s)}`}>
-                            {fmtSigned(pct60s, 2, "%")}
+                          <strong className={`font-mono ${ashareTextClass(shortM.pct60s)}`}>
+                            {fmtSigned(shortM.pct60s, 2, "%")}
                           </strong>
                         </span>
                       )}
-                      {shortVr !== null && shortVr > 0 && (
+                      {shortM.volRatio !== null && (
                         <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
-                          {vr30s !== null || vr1m !== null ? "短时量比 " : "5m量比 "}
+                          {shortM.volRatioLabel}{" "}
                           <strong className="font-mono text-foreground">
-                            {shortVr.toFixed(2)}x
+                            {shortM.volRatio.toFixed(2)}x
                           </strong>
                         </span>
                       )}

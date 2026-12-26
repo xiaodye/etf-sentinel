@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button, Card, Input, Label, Separator, Switch, toast } from "@heroui/react";
 import { BarChart3, BellRing, Save, Shield, Sliders, Zap } from "lucide-react";
@@ -19,7 +19,7 @@ interface ThresholdSectionSpec {
   id: string;
   title: string;
   hint: string;
-  icon: "fast" | "volume" | "guard";
+  icon: ReactNode;
   fields: NumericFieldSpec[];
 }
 
@@ -28,7 +28,7 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
     id: "fast",
     title: "极速急拉/急跌快信号（30s / 60s）",
     hint: "大盘宽基（沪深300/上证50/A500）与高弹性宽基分层判定，配合低保底成交过滤真空跳价",
-    icon: "fast",
+    icon: <Zap className="h-3.5 w-3.5 stroke-[1.75] text-[#dc2626] dark:text-[#e5484d]" />,
     fields: [
       { key: "fast_pct_30s_large", label: "大盘 30s 涨跌阈值 (%)", step: "0.05" },
       { key: "fast_pct_60s_large", label: "大盘 60s 涨跌阈值 (%)", step: "0.05" },
@@ -44,7 +44,7 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
     id: "volume",
     title: "国家队放量与共振（1m / 5m）",
     hint: "基于历史同时段成交额基线识别持续放量护盘、相对指数溢价与多只同步共振",
-    icon: "volume",
+    icon: <BarChart3 className="h-3.5 w-3.5 stroke-[1.75] text-foreground" />,
     fields: [
       { key: "warn_vol_ratio_5m", label: "5m 单只异动量比 (x)", step: "0.1" },
       { key: "strong_vol_ratio_5m", label: "5m 强爆量量比 (x)", step: "0.1" },
@@ -65,7 +65,7 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
     id: "guard",
     title: "方向隔离冷却与开盘降敏",
     hint: "买卖方向独立冷却支持 V 型反转即时穿透；开盘前几分钟自动提高门槛滤除竞价毛刺",
-    icon: "guard",
+    icon: <Shield className="h-3.5 w-3.5 stroke-[1.75] text-[#d97706] dark:text-[#e5a93c]" />,
     fields: [
       { key: "fast_cooldown_min", label: "极速同向冷却 (分钟)", step: "1" },
       { key: "warn_cooldown_min", label: "放量单只冷却 (分钟)", step: "1" },
@@ -85,12 +85,6 @@ const SWITCH_FIELDS: Array<{ key: BooleanThresholdKey; label: string }> = [
   { key: "enable_close_report", label: "15:10 收盘量价快报" },
   { key: "enable_preopen_share_report", label: "08:45 官方份额实锤" },
 ];
-
-function SectionIcon({ kind }: { kind: ThresholdSectionSpec["icon"] }) {
-  if (kind === "fast") return <Zap className="h-3.5 w-3.5 stroke-[1.75] text-[#dc2626] dark:text-[#e5484d]" />;
-  if (kind === "volume") return <BarChart3 className="h-3.5 w-3.5 stroke-[1.75] text-foreground" />;
-  return <Shield className="h-3.5 w-3.5 stroke-[1.75] text-[#d97706] dark:text-[#e5a93c]" />;
-}
 
 interface ThresholdsSettingsCardProps {
   initialThresholds: ThresholdsConfig;
@@ -149,7 +143,7 @@ export function ThresholdsSettingsCard({
             {idx > 0 && <Separator />}
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <SectionIcon kind={sec.icon} />
+                {sec.icon}
                 <span>{sec.title}</span>
               </div>
               <p className="text-[11px] text-muted">{sec.hint}</p>
