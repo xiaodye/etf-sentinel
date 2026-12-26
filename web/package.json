@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build && tsc --noEmit",
-    "build:sync": "pnpm run build && rm -rf ../app/static_dist && cp -R dist/client ../app/static_dist",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "preview": "vite preview"
