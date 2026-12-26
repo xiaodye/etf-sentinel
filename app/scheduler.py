@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -12,6 +13,7 @@ import httpx
 
 from app.calendar_cn import (
     SH_TZ,
+    classify_intraday_minute_slot,
     is_continuous_trading,
     is_trading_day,
     is_trading_time,
@@ -28,7 +30,7 @@ from app.engine.reports import (
     build_preopen_share_report_card,
     format_szse_dropped_detail,
 )
-from app.fetchers.futures import SinaFuturesProvider
+from app.fetchers.futures import SinaFuturesProvider, apply_futures_basis
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.providers import FreeQuoteProvider, FuturesProvider, QuoteProvider
 from app.fetchers.shares import sync_official_shares
@@ -39,6 +41,9 @@ from app.sse import SSEBroadcaster
 logger = logging.getLogger(__name__)
 
 QUOTE_DEGRADED_ALERT_SEC: float = 300.0  # 主行情持续退化满 5 分钟触发核心失明 HEALTH 告警
+MIN_POLL_INTERVAL_SEC: float = 1.0  # 轮询间隔下限（配合同帧去重避免高频空转）
+FUTURES_POST_QUOTE_WAIT_SEC: float = 0.5  # 主行情返回后等待并发期货的宽限上限
+SAME_FRAME_DEDUP_MAX_AGE_SEC: float = 6.0  # 同分钟内相同行情帧去重时间窗
 
 
 @dataclass
@@ -192,6 +197,10 @@ class SentinelService:
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
         self._futures_unavailable: bool = False
+        self._futures_post_quote_wait_sec: float = FUTURES_POST_QUOTE_WAIT_SEC
+        self._last_frame_fingerprint: tuple[Any, ...] | None = None
+        self._last_frame_slot: tuple[str, str | None] | None = None
+        self._last_frame_at: datetime | None = None
         self._health_monitor = CoreHealthMonitor()
 
     def _quote_degraded_status(self, enabled_codes: list[str]) -> tuple[bool, list[str]]:
@@ -451,11 +460,16 @@ class SentinelService:
     def get_watchlist_models(self) -> list[WatchlistItem]:
         return [WatchlistItem(**w) for w in self.db.get_watchlist()]
 
+    @staticmethod
+    def _effective_poll_interval_seconds() -> float:
+        return max(MIN_POLL_INTERVAL_SEC, float(settings.poll_interval_seconds))
+
     async def start(self) -> None:
-        # 1. 盘中轮询任务（每 N 秒）
+        poll_sec = self._effective_poll_interval_seconds()
+        # 1. 盘中轮询任务（每 N 秒，配合同帧去重降低采样相位差）
         self.scheduler.add_job(
             self.poll_once,
-            IntervalTrigger(seconds=max(3, settings.poll_interval_seconds)),
+            IntervalTrigger(seconds=poll_sec),
             id="intraday_poll",
             replace_existing=True,
             max_instances=1,
@@ -482,7 +496,7 @@ class SentinelService:
             replace_existing=True,
         )
         self.scheduler.start()
-        logger.info("APScheduler started (poll=%ss).", settings.poll_interval_seconds)
+        logger.info("APScheduler started (poll=%ss).", poll_sec)
 
         # 启动后异步拉一次当前快照用于看板展示
         try:
@@ -550,28 +564,117 @@ class SentinelService:
         is_sina, missing_codes = self._quote_degraded_status(enabled_codes)
         return is_sina or bool(missing_codes)
 
+    @staticmethod
+    def _build_frame_fingerprint(
+        source: str,
+        quotes: list[Any],
+        benchmarks: dict[str, dict[str, Any]],
+        futures: dict[str, FuturesQuote],
+    ) -> tuple[Any, ...]:
+        q_sig = tuple(
+            sorted(
+                (
+                    q.code,
+                    q.price,
+                    q.volume,
+                    q.amount,
+                    q.outer_vol,
+                    q.inner_vol,
+                    q.iopv,
+                    q.bid5_amount_wan,
+                    q.ask5_amount_wan,
+                )
+                for q in quotes
+            )
+        )
+        b_sig = tuple((k, (v or {}).get("price")) for k, v in sorted(benchmarks.items()))
+        f_sig = tuple((k, v.price, v.volume) for k, v in sorted(futures.items()))
+        return (source, q_sig, b_sig, f_sig)
+
+    @staticmethod
+    def _frame_slot_key(now: datetime) -> tuple[str, str | None]:
+        minute_hhmm, _is_tail = classify_intraday_minute_slot(now)
+        return (now.strftime("%Y-%m-%d"), minute_hhmm)
+
+    def _is_duplicate_frame(
+        self,
+        fingerprint: tuple[Any, ...],
+        *,
+        now: datetime,
+        evaluate_alerts: bool,
+    ) -> bool:
+        if not evaluate_alerts:
+            return False
+        if self._last_frame_fingerprint is None or self._last_frame_at is None:
+            return False
+        if fingerprint != self._last_frame_fingerprint:
+            return False
+        if self._frame_slot_key(now) != self._last_frame_slot:
+            return False
+        elapsed = (now - self._last_frame_at).total_seconds()
+        return 0.0 <= elapsed < SAME_FRAME_DEDUP_MAX_AGE_SEC
+
     async def refresh_snapshot_now(
         self, evaluate_alerts: bool = False, now: datetime | None = None
     ) -> list[AlertRecord]:
         now = now or now_cn()
         wl = self.get_watchlist_models()
-        quotes, benchmarks, source = await self.quote_provider.fetch_quotes(
-            wl, client=self.get_http_client()
+        client = self.get_http_client()
+
+        # ETF 主行情与股指期货并发拉取，消除期货串行网络耗时与慢响应拖累
+        quote_task = asyncio.create_task(
+            self.quote_provider.fetch_quotes(wl, client=client)
         )
+        futures_task = asyncio.create_task(
+            self.futures_provider.fetch_futures({}, client=client)
+        )
+
+        try:
+            quotes, benchmarks, source = await quote_task
+        except BaseException:
+            if not futures_task.done():
+                futures_task.cancel()
+            await asyncio.gather(futures_task, return_exceptions=True)
+            raise
+
         futures: dict[str, FuturesQuote] = {}
         try:
-            futures = await self.futures_provider.fetch_futures(
-                benchmarks, client=self.get_http_client()
+            futures = await asyncio.wait_for(
+                futures_task, timeout=self._futures_post_quote_wait_sec
             )
             if not futures:
                 logger.warning("Index futures fetch returned empty payload (isolated)")
                 self._futures_unavailable = True
             else:
+                apply_futures_basis(futures, benchmarks)
                 self._futures_unavailable = False
+        except asyncio.TimeoutError:
+            futures_task.cancel()
+            await asyncio.gather(futures_task, return_exceptions=True)
+            logger.warning(
+                "Index futures fetch exceeded post-quote wait %.2fs (isolated)",
+                self._futures_post_quote_wait_sec,
+            )
+            self._futures_unavailable = True
+            futures = {}
         except Exception as e:
             logger.warning("Index futures fetch failed (isolated): %s", e)
             self._futures_unavailable = True
             futures = {}
+
+        enabled_codes = [w.code for w in wl if w.enabled]
+        fingerprint = self._build_frame_fingerprint(source, quotes, benchmarks, futures)
+        if self._is_duplicate_frame(fingerprint, now=now, evaluate_alerts=evaluate_alerts):
+            self._health_monitor.sync_clocks(
+                now,
+                quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
+            )
+            return []
+
+        if evaluate_alerts:
+            self._last_frame_fingerprint = fingerprint
+            self._last_frame_slot = self._frame_slot_key(now)
+            self._last_frame_at = now
 
         alerts = self.detector.process_quotes(
             quotes,
@@ -582,7 +685,6 @@ class SentinelService:
             evaluate_alerts=evaluate_alerts,
             futures=futures,
         )
-        enabled_codes = [w.code for w in wl if w.enabled]
         self._health_monitor.sync_clocks(
             now,
             quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
@@ -594,6 +696,21 @@ class SentinelService:
         alert_id = self.db.insert_alert(record.model_dump())
         record.id = alert_id
         self.broadcaster.publish("alert", record.model_dump())
+
+    async def _push_alert_and_update(self, record: AlertRecord) -> None:
+        try:
+            ok, err = await self.notifier.send_alert(record)
+        except Exception as e:
+            logger.warning("Feishu alert push raised exception: %s", e)
+            ok, err = False, str(e)
+        record.pushed = ok
+        record.push_error = err
+        if record.id is not None:
+            self.db.update_alert_push_status(record.id, ok, err)
+            self.broadcaster.publish(
+                "alert_updated",
+                {"id": record.id, "pushed": ok, "push_error": err},
+            )
 
     async def poll_once(self, now: datetime | None = None) -> None:
         now = now or now_cn()
@@ -638,8 +755,11 @@ class SentinelService:
             for h_rec in health_alerts:
                 await self._dispatch_health_alert(h_rec, muted)
 
-            # 处理新产生的盘中异动告警（4 路独立高信噪比推送开关路由）
+            # 处理新产生的盘中异动告警（4 路独立高信噪比推送开关路由）：
+            # 先全量落库并立即通过 SSE 推送至看板（零飞书网络等待），再并发发送飞书并回写状态
             thresholds = self.db.get_thresholds()
+            to_push: list[AlertRecord] = []
+            notifier_ready = self.notifier.is_configured()
             for al in alerts:
                 if al.category == "FAST_RESONANCE":
                     should_push = bool(thresholds.get("enable_radar_resonance_push", True))
@@ -653,19 +773,22 @@ class SentinelService:
                 if muted:
                     al.pushed = False
                     al.push_error = "muted"
-                elif should_push and self.notifier.is_configured():
-                    ok, err = await self.notifier.send_alert(al)
-                    al.pushed = ok
-                    al.push_error = err
+                elif should_push and notifier_ready:
+                    al.pushed = False
+                    al.push_error = ""
+                    to_push.append(al)
                 else:
                     al.pushed = False
                     al.push_error = "push_disabled_or_unconfigured"
                 self._persist_and_broadcast_alert(al)
+
+            if to_push:
+                await asyncio.gather(*(self._push_alert_and_update(al) for al in to_push))
         except Exception as e:
             self.detector.consecutive_errors += 1
             logger.error("Poll error (#%d): %s", self.detector.consecutive_errors, e)
-            # 连续失败超过约 2 分钟（20 次 * 6s）触发健康告警
-            threshold_errs = max(10, int(120 / max(3, settings.poll_interval_seconds)))
+            # 连续失败超过约 2 分钟触发健康告警
+            threshold_errs = max(10, int(120 / self._effective_poll_interval_seconds()))
             if (
                 self.detector.consecutive_errors >= threshold_errs
                 and not self.detector.health_alert_sent

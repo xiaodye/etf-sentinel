@@ -686,6 +686,15 @@ class Database:
             )
             return int(cur.lastrowid)
 
+    def update_alert_push_status(
+        self, alert_id: int, pushed: bool, push_error: str
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE alerts SET pushed = ?, push_error = ? WHERE id = ?",
+                (1 if pushed else 0, push_error, alert_id),
+            )
+
     def get_alerts(
         self, limit: int = 100, trade_date: str | None = None, level: str | None = None
     ) -> list[dict[str, Any]]:

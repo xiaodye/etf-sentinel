@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -157,6 +158,7 @@ class FeishuNotifier:
         self._token: str = ""
         self._token_expires_at: float = 0.0
         self._token_app_id: str = ""
+        self._token_lock = asyncio.Lock()
 
     def is_configured(self) -> bool:
         cfg = self.db.get_feishu_config()
@@ -169,19 +171,23 @@ class FeishuNotifier:
         now = time.time()
         if self._token and self._token_app_id == app_id and now < self._token_expires_at - 300:
             return self._token
-        resp = await client.post(
-            FEISHU_TOKEN_URL,
-            json={"app_id": app_id, "app_secret": app_secret},
-            timeout=10.0,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("code") != 0:
-            raise RuntimeError(f"获取 tenant_access_token 失败: {data.get('code')} {data.get('msg')}")
-        self._token = data["tenant_access_token"]
-        self._token_expires_at = now + int(data.get("expire", 7200))
-        self._token_app_id = app_id
-        return self._token
+        async with self._token_lock:
+            now = time.time()
+            if self._token and self._token_app_id == app_id and now < self._token_expires_at - 300:
+                return self._token
+            resp = await client.post(
+                FEISHU_TOKEN_URL,
+                json={"app_id": app_id, "app_secret": app_secret},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("code") != 0:
+                raise RuntimeError(f"获取 tenant_access_token 失败: {data.get('code')} {data.get('msg')}")
+            self._token = data["tenant_access_token"]
+            self._token_expires_at = now + int(data.get("expire", 7200))
+            self._token_app_id = app_id
+            return self._token
 
     async def send_card(self, card: dict[str, Any]) -> tuple[bool, str]:
         cfg = self.db.get_feishu_config()

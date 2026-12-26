@@ -95,6 +95,20 @@ async def fetch_sina_futures(
     return result
 
 
+def apply_futures_basis(
+    futures: dict[str, FuturesQuote],
+    benchmarks: dict[str, dict[str, Any]],
+) -> dict[str, FuturesQuote]:
+    """用同轮最新现货基准指数价格刷新股指期货实时基差率 basis_pct（支持并发抓取后合流计算）。"""
+    if not futures or not benchmarks:
+        return futures
+    for fq in futures.values():
+        spot_price = safe_float((benchmarks.get(fq.index_group) or {}).get("price"))
+        if spot_price > 0:
+            fq.basis_pct = round((fq.price - spot_price) / spot_price * 100.0, 3)
+    return futures
+
+
 class SinaFuturesProvider:
     """新浪免费股指期货实时辅助 Provider（IF0/IH0/IC0/IM0）"""
 
