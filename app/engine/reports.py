@@ -5,7 +5,21 @@ from typing import Any
 from app.calendar_cn import latest_completed_trading_day, now_cn
 from app.db import Database
 from app.models import DailyShareRecord, RealtimeQuote, WatchlistItem, estimate_net_flow_yi
-from app.notifier.feishu import FeishuNotifier
+from app.notifier.cards import (
+    ASHARE_GREEN,
+    ASHARE_GREY,
+    ASHARE_RED,
+    build_card_v2,
+    build_dashboard_url,
+    collapsible_panel_element,
+    color_md,
+    kpi_column_set,
+    short_etf_label,
+    signed_pct_md,
+    signed_value_md,
+    table_card_element,
+    vchart_bar_card_element,
+)
 
 
 def format_szse_dropped_detail(last_share_sync: dict[str, Any] | None) -> str:
@@ -34,8 +48,9 @@ def build_close_report_card(
     trade_date: str | None = None,
     degraded_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """15:10 收盘量价异动快报"""
+    """15:10 收盘量价异动快报（Card JSON 2.0：KPI + VChart 柱图 + 原生对齐表格 + 折叠回放/健康附注）"""
     trade_date = trade_date or latest_completed_trading_day()
+    resolved_url = db.get_feishu_config().get("web_base_url", "")
     alerts = db.get_alerts(limit=50, trade_date=trade_date)
     strong_cnt = sum(1 for a in alerts if a["level"] == "STRONG")
     warn_cnt = sum(1 for a in alerts if a["level"] == "WARN")
@@ -43,73 +58,137 @@ def build_close_report_card(
     total_turnover_yi = round(sum(q.amount for q in quotes) / 1e8, 2)
     known_main_quotes = [q for q in quotes if q.main_net_inflow is not None]
     stale_main_quotes = [q for q in known_main_quotes if q.main_flow_status == "stale"]
+
+    main_note = ""
     if not known_main_quotes:
-        main_summary_md = "估算主力净流 **不可用（东财未连通）**"
+        main_kpi_md = f"**{color_md('不可用', 'grey')}**"
+        main_note = "东财主力流当日未连通（不可用）"
     else:
         total_main_yi = round(
             sum(float(q.main_net_inflow) for q in known_main_quotes if q.main_net_inflow is not None) / 1e8,
             2,
         )
+        main_kpi_md = signed_value_md(total_main_yi, " 亿元")
         if stale_main_quotes:
             stale_times = [q.main_flow_updated_at for q in stale_main_quotes if q.main_flow_updated_at]
             cutoff = min(stale_times) if stale_times else "--"
-            main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**（已过期，截至 `{cutoff[:5]}`）"
-        else:
-            main_summary_md = f"估算主力净流 **{total_main_yi:+.2f} 亿元**"
+            main_note = f"估算主力净流含缓存数据（已过期，截至 `{cutoff[:5]}`）"
 
     hs300 = benchmarks.get("HS300", {})
     sse = benchmarks.get("SSE", {})
-    idx_line = (
-        f"上证指数 **{sse.get('price', 0):.2f}** ({sse.get('pct_chg', 0):+.2f}%) ｜ "
-        f"沪深300 **{hs300.get('price', 0):.2f}** ({hs300.get('pct_chg', 0):+.2f}%)"
-    )
+    sse_pct = float(sse.get("pct_chg") or 0.0)
+    hs300_pct = float(hs300.get("pct_chg") or 0.0)
+    idx_kpi_md = f"{signed_pct_md(sse_pct)} / {signed_pct_md(hs300_pct)}"
 
-    headline = (
-        f"📅 交易日：`{trade_date}`\n"
-        f"{idx_line}\n"
-        f"核心池合计成交 **{total_turnover_yi:.2f} 亿元** ｜ {main_summary_md}\n"
-        f"盘中告警：强共振/强信号 **{strong_cnt}** 次 ｜ 单只异动 **{warn_cnt}** 次"
-    )
+    kpis = [
+        ("上证 / 沪深300", idx_kpi_md),
+        ("全池合计成交", f"**{total_turnover_yi:.2f} 亿元**"),
+        ("估算主力净流", main_kpi_md),
+        ("盘中异动(强/单)", f"**{strong_cnt} / {warn_cnt}**"),
+    ]
+    elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
 
-    # 按成交额降序展示核心宽基
-    sorted_q = sorted(quotes, key=lambda x: x.amount, reverse=True)
-    lines = ["**核心宽基全天量价一览（按成交额排序）：**"]
-    for q in sorted_q:
-        amt_yi = q.amount / 1e8
-        if q.main_net_inflow is None:
-            main_item_md = "主力 **不可用**"
-        elif q.main_flow_status == "stale":
-            main_item_md = f"主力 **{q.main_net_inflow / 1e8:+.2f}亿**(已过期)"
-        else:
-            main_item_md = f"主力 **{q.main_net_inflow / 1e8:+.2f}亿**"
-        emoji = "🔴" if q.pct_chg > 0 else ("🟢" if q.pct_chg < 0 else "⚪")
-        lines.append(
-            f"{emoji} **{q.name}**(`{q.code}`)：{q.pct_chg:+.2f}% ｜ "
-            f"成交 **{amt_yi:.2f}亿** ｜ {main_item_md} ｜ 溢价 {q.rel_premium_pct:+.2f}%"
+    if main_note:
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": f"注：{main_note}",
+                "text_size": "notation",
+            }
         )
 
-    sections = ["\n".join(lines)]
+    # 按成交额降序排列核心宽基
+    sorted_q = sorted(quotes, key=lambda x: x.amount, reverse=True)
+    if sorted_q:
+        bar_rows = [
+            {
+                "etf": short_etf_label(q.name, q.code),
+                "pct": round(float(q.pct_chg), 2),
+                "dir": "涨" if q.pct_chg > 0 else ("跌" if q.pct_chg < 0 else "平"),
+            }
+            for q in sorted_q[:12]
+        ]
+        chart_el = vchart_bar_card_element(
+            "核心宽基全天涨跌幅对比 (%)",
+            bar_rows,
+            x_field="etf",
+            y_field="pct",
+            series_field="dir",
+            color_domain=["涨", "跌", "平"],
+            color_range=[ASHARE_RED, ASHARE_GREEN, ASHARE_GREY],
+        )
+        if chart_el is not None:
+            elements.append(chart_el)
 
+        table_cols = [
+            {"name": "etf", "display_name": "标的", "data_type": "text", "width": "auto"},
+            {"name": "pct", "display_name": "涨跌幅", "data_type": "lark_md", "width": "auto"},
+            {"name": "turnover", "display_name": "成交额(亿)", "data_type": "text", "width": "auto"},
+            {"name": "main_flow", "display_name": "主力净流", "data_type": "lark_md", "width": "auto"},
+            {"name": "prem", "display_name": "相对溢价", "data_type": "lark_md", "width": "auto"},
+        ]
+        table_rows = []
+        for q in sorted_q:
+            if q.main_net_inflow is None:
+                main_cell = color_md("不可用", "grey")
+            elif q.main_flow_status == "stale":
+                main_cell = f"{signed_value_md(q.main_net_inflow / 1e8, '亿', bold=False)}(已过期)"
+            else:
+                main_cell = signed_value_md(q.main_net_inflow / 1e8, "亿", bold=False)
+            table_rows.append(
+                {
+                    "etf": f"{q.name} ({q.code})",
+                    "pct": signed_pct_md(q.pct_chg, bold=False),
+                    "turnover": f"{q.amount / 1e8:.2f}",
+                    "main_flow": main_cell,
+                    "prem": signed_pct_md(q.rel_premium_pct, bold=False),
+                }
+            )
+        elements.append(table_card_element(table_cols, table_rows, page_size=min(10, max(5, len(table_rows)))))
+
+    # 默认收起：今日盘中异动回放（最近 8 条）
     if alerts:
-        al_lines = ["**今日盘中异动回放（最近 8 条）：**"]
-        for a in alerts[:8]:
-            t_str = a["ts"][11:16]
-            al_lines.append(f"- `{t_str}` [{a['level']}] {a['title']}")
-        sections.append("\n".join(al_lines))
+        al_lines = [f"- `{a['ts'][11:16]}` [{a['level']}] {a['title']}" for a in alerts[:8]]
+        replay_md = "\n".join(al_lines)
+        replay_title = f"今日盘中异动回放（最近 {min(8, len(alerts))} / 共 {len(alerts)} 条）"
     else:
-        sections.append("**今日盘中异动回放：** 全天未触发显著放量/共振异常，盘面相对平稳。")
+        replay_md = "全天未触发显著放量/共振异常，盘面相对平稳。"
+        replay_title = "今日盘中异动回放（0 条）"
+    elements.append(
+        collapsible_panel_element(
+            replay_title,
+            [{"tag": "markdown", "content": replay_md}],
+            expanded=False,
+        )
+    )
 
+    # 非空时展示默认收起的系统健康附注
     if degraded_items:
-        deg_lines = ["**系统健康附注（当前非致命降级状态）：**"]
-        for item in degraded_items:
-            deg_lines.append(f"- ⚠️ **{item['label']}**：{item['detail']}")
-        sections.append("\n".join(deg_lines))
+        deg_lines = [f"- ⚠️ **{item['label']}**：{item['detail']}" for item in degraded_items]
+        elements.append(
+            collapsible_panel_element(
+                f"系统健康附注（{len(degraded_items)} 项非致命降级状态）",
+                [{"tag": "markdown", "content": "\n".join(deg_lines)}],
+                expanded=False,
+            )
+        )
 
-    return FeishuNotifier.build_summary_card(
+    subtitle = (
+        f"交易日 {trade_date} · 上证 {float(sse.get('price') or 0.0):.2f} · "
+        f"沪深300 {float(hs300.get('price') or 0.0):.2f}"
+    )
+    tags = [
+        ("收盘快报", "blue"),
+        (f"强信号 {strong_cnt}", "red" if strong_cnt > 0 else "neutral"),
+    ]
+    return build_card_v2(
         title=f"📊 15:10 收盘量价快报（{trade_date}）",
+        subtitle=subtitle,
         template="blue",
-        headline_md=headline,
-        sections=sections,
+        tags=tags,
+        elements=elements,
+        button_label="打开实时看盘看板",
+        button_url=build_dashboard_url(resolved_url, "/"),
         footer="ETF Sentinel · 交易所官方份额将在次日 08:45 盘前实锤卡片中核对确认",
     )
 
@@ -119,16 +198,13 @@ def build_preopen_share_report_card(
     target_date: str | None = None,
     last_share_sync: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """08:45 盘前交易所官方份额实锤报告（沪市锚定报告日，深市未更新或跨日缺口显式隔离标注）"""
+    """08:45 盘前交易所官方份额实锤报告（Card JSON 2.0：沪市锚定、异常隔离、红绿净申赎柱图与对齐表格）"""
     trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day()
+    resolved_url = db.get_feishu_config().get("web_base_url", "")
     enabled_wl = [w for w in db.get_watchlist() if w.get("enabled", True)]
     enabled_codes = {w["code"] for w in enabled_wl}
     raw_rows = db.get_shares_for_date(trade_date)
-    rows = (
-        [r for r in raw_rows if r["code"] in enabled_codes]
-        if enabled_codes
-        else raw_rows
-    )
+    rows = [r for r in raw_rows if r["code"] in enabled_codes] if enabled_codes else raw_rows
     alerts = db.get_alerts(limit=50, trade_date=trade_date)
     present_codes = {r["code"] for r in rows}
     missing_items = [w for w in enabled_wl if w["code"] not in present_codes]
@@ -139,99 +215,177 @@ def build_preopen_share_report_card(
     total_net_yi = round(sum(float(r["est_net_flow_yi"]) for r in ok_rows), 2)
     total_turnover_yi = round(sum(float(r.get("turnover_yi") or 0.0) for r in rows), 2)
 
-    # 分组汇总（仅计入有效连续核算的标的）
     by_group: dict[str, float] = {}
     for r in ok_rows:
         grp = r["index_group"]
         by_group[grp] = round(by_group.get(grp, 0.0) + float(r["est_net_flow_yi"]), 2)
 
     if not ok_rows:
-        verdict = "⏳ **有效单日净申赎待补齐前值或收盘价，暂不做多空定性**"
+        verdict_short = "待补齐核算"
+        verdict_md = f"**{color_md('待补齐核算', 'grey')}**"
         template = "indigo"
     elif total_net_yi >= 30:
-        verdict = "🔴 **显著净申购（疑似国家队/大资金护盘吸筹）**"
+        verdict_short = "显著净申购"
+        verdict_md = f"**{color_md('显著净申购', 'red')}**"
         template = "red"
     elif total_net_yi <= -30:
-        verdict = "🟢 **显著净赎回（疑似大资金高位派发/降温）**"
+        verdict_short = "显著净赎回"
+        verdict_md = f"**{color_md('显著净赎回', 'green')}**"
         template = "green"
     elif total_net_yi > 5:
-        verdict = "📈 **温和净申购**"
+        verdict_short = "温和净申购"
+        verdict_md = f"**{color_md('温和净申购', 'red')}**"
         template = "indigo"
     elif total_net_yi < -5:
-        verdict = "📉 **温和净赎回**"
+        verdict_short = "温和净赎回"
+        verdict_md = f"**{color_md('温和净赎回', 'green')}**"
         template = "turquoise"
     else:
-        verdict = "⚖️ **份额整体平稳，无明显大额申赎**"
+        verdict_short = "份额整体平稳"
+        verdict_md = f"**{color_md('份额整体平稳', 'grey')}**"
         template = "indigo"
 
-    group_str = " ｜ ".join(f"{k}: **{v:+.1f}亿**" for k, v in sorted(by_group.items()))
-    net_summary_str = f"**{total_net_yi:+.2f} 亿元**" if ok_rows else "**暂无有效单日差值**"
-    coverage_note = ""
+    net_kpi_md = signed_value_md(total_net_yi, " 亿元") if ok_rows else f"**{color_md('暂无有效差值', 'grey')}**"
+    total_pool_cnt = len(enabled_wl) or len(rows)
+    kpis = [
+        ("定性结论", verdict_md),
+        ("核心池有效净申赎", net_kpi_md),
+        ("已披露总成交", f"**{total_turnover_yi:.2f} 亿元**"),
+        ("有效核算覆盖", f"**{len(ok_rows)} / {total_pool_cnt} 只**"),
+    ]
+    elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
+
+    # 覆盖提示与深市快照日期校验防护说明
+    notice_lines: list[str] = []
     if missing_items or non_ok_rows:
-        coverage_note = (
-            f"\n⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只"
-            f" ｜ 未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
+        notice_lines.append(
+            f"⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只 ｜ "
+            f"未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
         )
     szse_dropped = format_szse_dropped_detail(last_share_sync)
     if szse_dropped:
-        coverage_note += f"\n⚠️ 深市快照防护：本次深交所数据因日期校验未通过已丢弃（{szse_dropped}）"
+        notice_lines.append(
+            f"⚠️ 深市快照防护：本次深交所数据因日期校验未通过已丢弃（{szse_dropped}）"
+        )
+    if notice_lines:
+        elements.append({"tag": "markdown", "content": "\n".join(notice_lines)})
 
-    headline = (
-        f"📅 核对交易日：`{trade_date}`（统计时间 `{now_cn().strftime('%m-%d %H:%M')}`）\n"
-        f"定性结论：{verdict}\n"
-        f"核心池合计估算净申赎：{net_summary_str}（当日已披露总成交 {total_turnover_yi:.2f} 亿元）\n"
-        f"分指数流向：{group_str or '暂无有效数据'}"
-        f"{coverage_note}"
-    )
+    # 原生 VChart 红绿净申赎柱状图（仅存在有效单日净申赎时渲染）
+    if ok_rows:
+        if len(by_group) >= 2:
+            bar_rows = [
+                {
+                    "label": grp,
+                    "net_yi": val,
+                    "dir": "净申购" if val >= 0 else "净赎回",
+                }
+                for grp, val in sorted(by_group.items(), key=lambda kv: abs(kv[1]), reverse=True)
+            ]
+            bar_title = "分指数官方净申赎金额 (亿元)"
+        else:
+            bar_rows = [
+                {
+                    "label": short_etf_label(str(r["name"]), str(r["code"])),
+                    "net_yi": round(float(r["est_net_flow_yi"]), 2),
+                    "dir": "净申购" if float(r["est_net_flow_yi"]) >= 0 else "净赎回",
+                }
+                for r in sorted(ok_rows, key=lambda x: abs(float(x["est_net_flow_yi"])), reverse=True)[:12]
+            ]
+            bar_title = "核心宽基官方净申赎金额 (亿元)"
 
-    detail_lines = ["**各宽基官方份额变动明细（沪深交易所披露）：**"]
+        chart_el = vchart_bar_card_element(
+            bar_title,
+            bar_rows,
+            x_field="label",
+            y_field="net_yi",
+            series_field="dir",
+            color_domain=["净申购", "净赎回"],
+            color_range=[ASHARE_RED, ASHARE_GREEN],
+        )
+        if chart_el is not None:
+            elements.append(chart_el)
+
+    # 原生对齐表格：有效核算 + 异常隔离（跨日缺口 / 首日基准 / 待补收盘价 / 深市未更新）
+    table_cols = [
+        {"name": "etf", "display_name": "标的", "data_type": "text", "width": "auto"},
+        {"name": "net_flow", "display_name": "估算净申赎", "data_type": "lark_md", "width": "auto"},
+        {"name": "share_delta", "display_name": "份额变动", "data_type": "text", "width": "auto"},
+        {"name": "total_shares", "display_name": "总份额(亿份)", "data_type": "text", "width": "auto"},
+        {"name": "status", "display_name": "状态说明", "data_type": "text", "width": "auto"},
+    ]
+    table_rows: list[dict[str, str]] = []
     for r in sorted(ok_rows, key=lambda x: abs(float(x["est_net_flow_yi"])), reverse=True):
         delta_wan = float(r.get("share_change_wan") or 0.0)
         net_yi = float(r["est_net_flow_yi"])
-        mark = "🔴" if net_yi > 1 else ("🟢" if net_yi < -1 else "⚪")
-        detail_lines.append(
-            f"{mark} **{r['name']}**(`{r['code']}`)：净流 **{net_yi:+.2f}亿** "
-            f"（份额 {delta_wan:+.0f}万份，总份额 {float(r['total_shares_wan'])/10000:.2f}亿份）"
+        table_rows.append(
+            {
+                "etf": f"{r['name']} ({r['code']})",
+                "net_flow": signed_value_md(net_yi, "亿", bold=False),
+                "share_delta": f"{delta_wan:+.0f}万份",
+                "total_shares": f"{float(r['total_shares_wan']) / 10000:.2f}",
+                "status": "正常核算",
+            }
         )
 
     status_labels = {
-        "gap": "跨日缺口（中间漏同步，未计入单日合计）",
-        "first": "首日基准（无前一日份额对比）",
+        "gap": "跨日缺口（未计入合计）",
+        "first": "首日基准（无前日对比）",
         "no_price": "待补收盘价（未计入合计）",
     }
     for r in non_ok_rows:
         st_label = status_labels.get(str(r.get("delta_status")), "未计入合计")
-        detail_lines.append(
-            f"⚪ **{r['name']}**(`{r['code']}`)：**{st_label}** "
-            f"（总份额 {float(r['total_shares_wan'])/10000:.2f}亿份）"
+        table_rows.append(
+            {
+                "etf": f"{r['name']} ({r['code']})",
+                "net_flow": color_md("--", "grey"),
+                "share_delta": "--",
+                "total_shares": f"{float(r['total_shares_wan']) / 10000:.2f}",
+                "status": st_label,
+            }
         )
 
     sz_latest = db.get_latest_share_date("SZ")
     for w in missing_items:
-        if w.get("exchange") == "SZ":
-            detail_lines.append(
-                f"⚪ **{w['name']}**(`{w['code']}`)：**深市未更新/缺失**"
-                f"（最新披露至 `{sz_latest or '暂无'}`，未计入合计）"
-            )
-        else:
-            detail_lines.append(
-                f"⚪ **{w['name']}**(`{w['code']}`)：**当日未披露/缺失**（未计入合计）"
-            )
+        st_label = (
+            f"深市未更新/缺失（最新 {sz_latest or '暂无'}）"
+            if w.get("exchange") == "SZ"
+            else "当日未披露/缺失"
+        )
+        table_rows.append(
+            {
+                "etf": f"{w['name']} ({w['code']})",
+                "net_flow": color_md("--", "grey"),
+                "share_delta": "--",
+                "total_shares": "--",
+                "status": st_label,
+            }
+        )
 
-    sections = ["\n".join(detail_lines)]
+    if table_rows:
+        elements.append(
+            table_card_element(table_cols, table_rows, page_size=min(10, max(5, len(table_rows))))
+        )
 
+    # 默认收起：前日盘中强信号交叉印证
     strong_alerts = [a for a in alerts if a["level"] == "STRONG"]
     if strong_alerts:
-        corr = [f"**与 {trade_date} 盘中强信号交叉印证（共 {len(strong_alerts)} 条）：**"]
-        for a in strong_alerts[:5]:
-            corr.append(f"- `{a['ts'][11:16]}` {a['title']}")
-        sections.append("\n".join(corr))
+        corr_lines = [f"- `{a['ts'][11:16]}` {a['title']}" for a in strong_alerts[:5]]
+        elements.append(
+            collapsible_panel_element(
+                f"与 {trade_date} 盘中强信号交叉印证（共 {len(strong_alerts)} 条）",
+                [{"tag": "markdown", "content": "\n".join(corr_lines)}],
+                expanded=False,
+            )
+        )
 
-    card = FeishuNotifier.build_summary_card(
+    card = build_card_v2(
         title=f"🏦 08:45 盘前官方份额实锤（{trade_date}）",
+        subtitle=f"核对交易日 {trade_date} · 统计时间 {now_cn().strftime('%m-%d %H:%M')}",
         template=template,
-        headline_md=headline,
-        sections=sections,
+        tags=[(verdict_short, template), (f"有效 {len(ok_rows)} 只", "neutral")],
+        elements=elements,
+        button_label="打开官方份额复盘页",
+        button_url=build_dashboard_url(resolved_url, "/shares"),
         footer="数据来源：上交所 / 深交所官方 ETF 规模披露 × 收盘价估算（单位：亿元）",
     )
     return card, trade_date
