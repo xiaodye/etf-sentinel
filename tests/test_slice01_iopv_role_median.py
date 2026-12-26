@@ -542,6 +542,21 @@ def test_default_watchlist_roles_and_t14_legacy_sqlite_upgrade(
     assert q_api["delta_prem_60s"] == 0.12
     assert q_api["role"] == "leader"
     assert live["groups"][0]["avg_iopv_premium_pct"] == 0.25
+    assert live["groups"][0]["avg_iopv_premium_source"] == "iopv"
+
+    # Verify /api/stream SSE initial snapshot carries the same V2 fields
+    with client.stream("GET", "/api/stream") as resp:
+        assert resp.status_code == 200
+        data_line = ""
+        for line in resp.iter_lines():
+            if line.startswith("data: "):
+                data_line = line[len("data: ") :]
+                break
+        sse_snap = json.loads(data_line)
+        assert sse_snap["quotes"][0]["iopv"] == 4.0
+        assert sse_snap["quotes"][0]["premium_source"] == "iopv"
+        assert sse_snap["quotes"][0]["role"] == "leader"
+        assert sse_snap["groups"][0]["avg_iopv_premium_source"] == "iopv"
 
     cfg = client.get("/api/config").json()
     assert cfg["thresholds"]["baseline_days"] == 15

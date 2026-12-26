@@ -48,10 +48,6 @@ class MinuteBaseline:
     median_amounts: dict[str, float]
     days_count: int
 
-    @property
-    def avg_amounts(self) -> dict[str, float]:
-        return self.median_amounts
-
 
 @dataclass
 class MinuteBarAccumulator:
@@ -617,7 +613,7 @@ class AnomalyDetector:
             amount_30s_wan=q.amount_30s_wan,
             amount_1m_wan=q.amount_1m_wan,
             amount_5m_wan=q.amount_5m_wan,
-            rel_premium_pct=q.rel_premium_pct,
+            rel_premium_pct=q.effective_premium_pct,
             pct_chg=q.pct_chg,
         )
 
@@ -719,7 +715,11 @@ class AnomalyDetector:
             "pct_30s": q.pct_30s,
             "pct_60s": q.pct_60s,
             "pct_5m": round(pct_5m, 3),
-            "rel_premium_pct": q.rel_premium_pct,
+            "rel_premium_pct": q.effective_premium_pct,
+            "iopv": q.iopv,
+            "iopv_premium_pct": q.iopv_premium_pct,
+            "premium_source": q.premium_source,
+            "delta_prem_60s": q.delta_prem_60s,
             "vol_ratio_30s": q.vol_ratio_30s,
             "vol_ratio_1m": q.vol_ratio_1m,
             "vol_ratio_5m": q.vol_ratio_5m,
@@ -761,6 +761,37 @@ class AnomalyDetector:
         if groups is not None:
             payload["groups"] = groups
         return payload
+
+    @staticmethod
+    def _compute_group_share_metrics(
+        group_share_acc: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for grp, acc in group_share_acc.items():
+            if acc["has_leader"] and acc["has_secondary"] and acc["base_all"] > 0:
+                base_share = round(acc["base_sec"] / acc["base_all"], 4)
+                cur_share = (
+                    round(acc["cur_sec"] / acc["cur_all"], 4)
+                    if acc["cur_all"] > 0
+                    else None
+                )
+                surge = (
+                    round(cur_share / max(base_share, 0.05), 2)
+                    if cur_share is not None
+                    else None
+                )
+                result[grp] = {
+                    "base_secondary_share": base_share,
+                    "cur_secondary_share": cur_share,
+                    "secondary_share_surge": surge,
+                }
+            else:
+                result[grp] = {
+                    "base_secondary_share": None,
+                    "cur_secondary_share": None,
+                    "secondary_share_surge": None,
+                }
+        return result
 
     def process_quotes(
         self,
@@ -896,27 +927,28 @@ class AnomalyDetector:
                 round(d5m.outer_inner_lots, 0) if d5m.outer_inner_lots is not None else None
             )
 
-            # 统计多标的指数分组内主龙头/次龙头的常态 5m 基线与当前 5m 成交额占比
-            g_acc = group_share_acc.setdefault(
-                q.index_group,
-                {
-                    "has_leader": False,
-                    "has_secondary": False,
-                    "base_all": 0.0,
-                    "base_sec": 0.0,
-                    "cur_all": 0.0,
-                    "cur_sec": 0.0,
-                },
-            )
-            base_ref = eff_base_5m if eff_base_5m > 0 else base_5m
-            g_acc["base_all"] += base_ref
-            g_acc["cur_all"] += d5m.amount_yuan
-            if q.role == "secondary":
-                g_acc["has_secondary"] = True
-                g_acc["base_sec"] += base_ref
-                g_acc["cur_sec"] += d5m.amount_yuan
-            else:
-                g_acc["has_leader"] = True
+            # 统计多标的指数分组内主龙头/次龙头的常态 5m 基线与当前 5m 成交额占比（仅计入有效行情标的）
+            if has_valid_quote:
+                g_acc = group_share_acc.setdefault(
+                    q.index_group,
+                    {
+                        "has_leader": False,
+                        "has_secondary": False,
+                        "base_all": 0.0,
+                        "base_sec": 0.0,
+                        "cur_all": 0.0,
+                        "cur_sec": 0.0,
+                    },
+                )
+                base_ref = eff_base_5m if eff_base_5m > 0 else base_5m
+                g_acc["base_all"] += base_ref
+                g_acc["cur_all"] += d5m.amount_yuan
+                if q.role == "secondary":
+                    g_acc["has_secondary"] = True
+                    g_acc["base_sec"] += base_ref
+                    g_acc["cur_sec"] += d5m.amount_yuan
+                else:
+                    g_acc["has_leader"] = True
 
             pct_5m = d5m.price_pct
             direction = (
@@ -1167,7 +1199,8 @@ class AnomalyDetector:
                         title=f"⚡ {q.name}({q.code}) · {tag}",
                         summary=(
                             f"{match.reason}；现价 {q.price:.3f}（当日 {q.pct_chg:+.2f}%，"
-                            f"相对指数 {q.rel_premium_pct:+.2f}%）。"
+                            f"{'真IOPV折溢价' if q.premium_source == 'iopv' else '代理溢价'} "
+                            f"{q.effective_premium_pct:+.2f}%）。"
                         ),
                         metrics=self._build_single_metrics(
                             q,
@@ -1213,9 +1246,10 @@ class AnomalyDetector:
                     vol_match.direction, "放量分歧"
                 )
                 tag = "极端爆量强告警" if vol_match.level == "STRONG" else "单只放量异动"
+                prem_label = "真IOPV折溢价" if q.premium_source == "iopv" else "代理溢价"
                 reason = (
                     f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
-                    f"1分钟量比 {q.vol_ratio_1m}x），相对指数 {q.rel_premium_pct:+.2f}%"
+                    f"1分钟量比 {q.vol_ratio_1m}x），{prem_label} {q.effective_premium_pct:+.2f}%"
                 )
                 new_alerts.append(
                     AlertRecord(
@@ -1230,7 +1264,7 @@ class AnomalyDetector:
                         summary=(
                             f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
                             f"1分钟量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
-                            f"相对指数 {q.rel_premium_pct:+.2f}%）。"
+                            f"{prem_label} {q.effective_premium_pct:+.2f}%）。"
                         ),
                         metrics=self._build_single_metrics(
                             q,
@@ -1243,33 +1277,7 @@ class AnomalyDetector:
                     )
                 )
 
-        computed_group_metrics: dict[str, dict[str, Any]] = {}
-        for grp, acc in group_share_acc.items():
-            if acc["has_leader"] and acc["has_secondary"] and acc["base_all"] > 0:
-                base_share = round(acc["base_sec"] / acc["base_all"], 4)
-                cur_share = (
-                    round(acc["cur_sec"] / acc["cur_all"], 4)
-                    if acc["cur_all"] > 0
-                    else None
-                )
-                surge = (
-                    round(cur_share / max(base_share, 0.05), 2)
-                    if cur_share is not None
-                    else None
-                )
-                computed_group_metrics[grp] = {
-                    "base_secondary_share": base_share,
-                    "cur_secondary_share": cur_share,
-                    "secondary_share_surge": surge,
-                }
-            else:
-                computed_group_metrics[grp] = {
-                    "base_secondary_share": None,
-                    "cur_secondary_share": None,
-                    "secondary_share_surge": None,
-                }
-
-        self.latest_group_metrics = computed_group_metrics
+        self.latest_group_metrics = self._compute_group_share_metrics(group_share_acc)
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks
         self.latest_source = source

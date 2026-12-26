@@ -321,6 +321,7 @@ class SentinelService:
                     "total_amount_yi": 0.0,
                     "avg_rel_premium_pct": 0.0,
                     "avg_iopv_premium_pct": 0.0,
+                    "avg_iopv_premium_source": "index_proxy",
                     "base_secondary_share": None,
                     "secondary_share_surge": None,
                     "direction_bias": "NEUTRAL",
@@ -332,6 +333,7 @@ class SentinelService:
                     "prem_sum": 0.0,
                     "eff_prem_sum": 0.0,
                     "valid_prem_count": 0,
+                    "iopv_count": 0,
                     "strong_buy": 0,
                     "strong_sell": 0,
                     "warn_buy": 0,
@@ -348,6 +350,8 @@ class SentinelService:
                     else (q.get("rel_premium_pct") or 0.0)
                 )
                 meta["valid_prem_count"] += 1
+                if q.get("premium_source") == "iopv":
+                    meta["iopv_count"] += 1
             sig_lvl = q.get("signal_level")
             sig_dir = q.get("signal_direction")
             if sig_lvl == "STRONG":
@@ -371,6 +375,9 @@ class SentinelService:
             )
             entry["avg_iopv_premium_pct"] = (
                 round(meta["eff_prem_sum"] / valid_cnt, 2) if valid_cnt > 0 else 0.0
+            )
+            entry["avg_iopv_premium_source"] = (
+                "iopv" if meta["iopv_count"] > 0 else "index_proxy"
             )
             gm = self.detector.latest_group_metrics.get(g) or {}
             entry["base_secondary_share"] = gm.get("base_secondary_share")

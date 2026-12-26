@@ -1,4 +1,5 @@
-import type { GroupSummary, RealtimeQuote } from "../types/api";
+import type { GroupSummary, PremiumSource, RealtimeQuote } from "../types/api";
+import { getEffectivePremium } from "./format";
 
 export const CORE_DISPLAY_GROUPS: ReadonlySet<string> = new Set([
   "HS300",
@@ -68,20 +69,28 @@ export function aggregateDisplayGroups(
   let avgRelPremPct = etfCount > 0 ? Number((weightedPremSum / etfCount).toFixed(2)) : 0;
   let avgIopvPremPct =
     etfCount > 0 ? Number((weightedIopvPremSum / etfCount).toFixed(2)) : 0;
+  let avgIopvPremSource: PremiumSource = others.some(
+    (g) => g.avg_iopv_premium_source === "iopv"
+  )
+    ? "iopv"
+    : "index_proxy";
   let directionBias: GroupSummary["direction_bias"] = "NEUTRAL";
 
   if (otherQuotes.length > 0) {
     let validPremSum = 0;
     let validEffPremSum = 0;
     let validPremCnt = 0;
+    let iopvCnt = 0;
     let strongNet = 0;
     let warnNet = 0;
 
     for (const q of otherQuotes) {
       if (Number(q.price || 0) > 0) {
+        const eff = getEffectivePremium(q);
         validPremSum += Number(q.rel_premium_pct || 0);
-        validEffPremSum += Number(q.effective_premium_pct ?? q.rel_premium_pct ?? 0);
+        validEffPremSum += eff.value;
         validPremCnt += 1;
+        if (eff.isIopv) iopvCnt += 1;
       }
       if (q.signal_level === "STRONG") {
         if (q.signal_direction === "BUY") strongNet += 1;
@@ -95,6 +104,7 @@ export function aggregateDisplayGroups(
     avgRelPremPct = validPremCnt > 0 ? Number((validPremSum / validPremCnt).toFixed(2)) : 0;
     avgIopvPremPct =
       validPremCnt > 0 ? Number((validEffPremSum / validPremCnt).toFixed(2)) : 0;
+    avgIopvPremSource = iopvCnt > 0 ? "iopv" : "index_proxy";
     if (strongNet !== 0) {
       directionBias = strongNet > 0 ? "BUY" : "SELL";
     } else if (warnNet !== 0) {
@@ -121,6 +131,7 @@ export function aggregateDisplayGroups(
     total_amount_yi: Number(totalAmountYi.toFixed(2)),
     avg_rel_premium_pct: avgRelPremPct,
     avg_iopv_premium_pct: avgIopvPremPct,
+    avg_iopv_premium_source: avgIopvPremSource,
     direction_bias: directionBias,
   };
 

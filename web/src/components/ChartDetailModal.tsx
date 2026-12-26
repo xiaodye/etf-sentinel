@@ -81,12 +81,15 @@ export function ChartDetailModal({
       title: quote.vwap && quote.vwap > 0 ? `当日均价 VWAP ${quote.vwap.toFixed(4)}` : "",
     },
     {
-      label: prem.isIopv ? "真 IOPV 折溢价" : "代理折溢价（相对指数）",
-      val: `${fmtSigned(prem.value, 2, "%")}${deltaPrem !== 0 ? ` (Δ60s ${fmtSigned(deltaPrem, 2, "%")})` : ""}`,
+      label: prem.isIopv ? "真 IOPV / 折溢价" : "代理折溢价（相对指数）",
+      val:
+        prem.isIopv && quote.iopv
+          ? `${quote.iopv.toFixed(4)} (${fmtSigned(prem.value, 2, "%")})`
+          : `${fmtSigned(prem.value, 2, "%")}${deltaPrem !== 0 ? ` (Δ60s ${fmtSigned(deltaPrem, 2, "%")})` : ""}`,
       cls: ashareTextClass(prem.value),
       title:
         prem.isIopv && quote.iopv
-          ? `交易所实时参考净值 IOPV ${quote.iopv.toFixed(4)}`
+          ? `交易所实时参考净值 IOPV ${quote.iopv.toFixed(4)} · 60s跃迁 ${fmtSigned(deltaPrem, 2, "%")}`
           : "当前无实时 IOPV，自动回退至相对基准指数涨跌幅差",
     },
     {

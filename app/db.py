@@ -186,6 +186,10 @@ class Database:
             for k, v in stored.items():
                 if k in DEFAULT_THRESHOLDS:
                     merged[k] = v
+        try:
+            merged["baseline_days"] = max(5, min(30, int(merged.get("baseline_days", 15))))
+        except (TypeError, ValueError):
+            merged["baseline_days"] = 15
         return merged
 
     def get_feishu_config(self) -> dict[str, str]:

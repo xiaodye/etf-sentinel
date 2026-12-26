@@ -82,13 +82,19 @@ export function ResonanceStrip({
 
             <div
               className="flex items-baseline justify-between gap-1 text-xs tabular-nums"
-              title="全天成交额 / 组内平均真 IOPV 折溢价（缺失时回退代理溢价）"
+              title={
+                g.avg_iopv_premium_source === "iopv"
+                  ? "全天成交额 / 组内平均真 IOPV 折溢价"
+                  : "全天成交额 / 组内平均代理折溢价（相对基准指数）"
+              }
             >
               <span className="font-mono text-muted">
                 {g.total_amount_yi.toFixed(2)}亿
               </span>
               <span className="inline-flex items-baseline gap-1 font-mono font-medium">
-                <span className="font-sans text-[11px] font-normal text-muted">IOPV</span>
+                <span className="font-sans text-[11px] font-normal text-muted">
+                  {g.avg_iopv_premium_source === "iopv" ? "IOPV" : "代理"}
+                </span>
                 <span
                   className={ashareTextClass(
                     g.avg_iopv_premium_pct ?? g.avg_rel_premium_pct

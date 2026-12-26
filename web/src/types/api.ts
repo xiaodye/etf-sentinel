@@ -46,6 +46,7 @@ export interface GroupSummary {
   total_amount_yi: number;
   avg_rel_premium_pct: number;
   avg_iopv_premium_pct?: number;
+  avg_iopv_premium_source?: PremiumSource;
   base_secondary_share?: number | null;
   secondary_share_surge?: number | null;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
