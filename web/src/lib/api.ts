@@ -61,6 +61,7 @@ export const sentinelApi = {
     app_secret: string | null;
     receive_id: string;
     receive_id_type: string;
+    web_base_url: string;
   }) =>
     request<{ ok: boolean; configured: boolean }>("/api/config/feishu", {
       method: "PUT",

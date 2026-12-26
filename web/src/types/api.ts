@@ -78,6 +78,10 @@ export interface RealtimeQuote {
   main_flow_updated_at?: string;
   source: string;
   timestamp: string;
+  pct_30s?: number;
+  pct_60s?: number;
+  amount_30s_wan?: number;
+  vol_ratio_30s?: number;
   amount_1m_wan: number;
   amount_5m_wan: number;
   vol_ratio_1m: number;
@@ -212,13 +216,21 @@ export interface SharesHistoryResponse {
   last_sync?: ShareSyncSummary;
 }
 
+export type AlertCategory =
+  | "SINGLE"
+  | "GROUP_RESONANCE"
+  | "CROSS_RESONANCE"
+  | "FAST_SINGLE"
+  | "FAST_RESONANCE"
+  | "SYSTEM";
+
 export interface AlertItem {
   id: number;
   ts: string;
   trade_date: string;
   level: "WARN" | "STRONG" | "HEALTH";
   direction: "BUY" | "SELL" | "NEUTRAL";
-  category: string;
+  category: AlertCategory | (string & {});
   index_group: string;
   codes: string[];
   title: string;
@@ -240,6 +252,20 @@ export interface WatchlistConfigItem {
 }
 
 export interface ThresholdsConfig {
+  // 极速急拉/急跌快信号阈值（双轨 A）
+  enable_fast_push: boolean;
+  fast_pct_30s_large: number;
+  fast_pct_60s_large: number;
+  fast_pct_30s_high_beta: number;
+  fast_pct_60s_high_beta: number;
+  fast_vol_ratio: number;
+  fast_min_amount_30s_wan: number;
+  fast_min_amount_1m_wan: number;
+  fast_resonance_window_sec: number;
+  fast_cooldown_min: number;
+  fast_open_guard_minutes: number;
+  fast_open_guard_multiplier: number;
+  // 国家队放量与共振阈值（双轨 B）
   warn_vol_ratio_5m: number;
   strong_vol_ratio_5m: number;
   warn_vol_ratio_1m: number;
@@ -277,6 +303,7 @@ export interface FeishuConfigSummary {
   has_secret: boolean;
   receive_id: string;
   receive_id_type: string;
+  web_base_url: string;
 }
 
 export interface AppConfigResponse {

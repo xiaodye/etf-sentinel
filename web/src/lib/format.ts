@@ -137,6 +137,121 @@ export interface SignalVisualStyle {
   toastKind: "danger" | "success" | "warning" | "info";
 }
 
+export interface AlertCategoryBadge {
+  label: string;
+  track: "fast" | "volume" | "system";
+  chipColor: "danger" | "success" | "warning" | "default";
+}
+
+function directionChipColor(direction: string): "danger" | "success" | "warning" {
+  return direction === "SELL" ? "success" : direction === "BUY" ? "danger" : "warning";
+}
+
+/** 统一收敛双轨告警来源标签：区分极速急拉/急跌、极速共振、放量异动、放量共振与系统健康 */
+export function describeAlertCategory(
+  category: string,
+  direction: string,
+  metrics?: Record<string, unknown>
+): AlertCategoryBadge {
+  const signalTrack = metrics?.signal_track;
+  if (category === "SYSTEM") {
+    return { label: "系统健康", track: "system", chipColor: "default" };
+  }
+  if (category === "FAST_RESONANCE") {
+    return {
+      label: direction === "SELL" ? "极速共振 · 跳水" : "极速共振 · 急拉",
+      track: "fast",
+      chipColor: directionChipColor(direction),
+    };
+  }
+  if (category === "FAST_SINGLE" || signalTrack === "fast") {
+    return {
+      label: direction === "SELL" ? "极速跳水" : direction === "BUY" ? "极速急拉" : "极速异动",
+      track: "fast",
+      chipColor: directionChipColor(direction),
+    };
+  }
+  if (category === "GROUP_RESONANCE" || category === "CROSS_RESONANCE") {
+    return {
+      label: category === "CROSS_RESONANCE" ? "全池放量共振" : "同指放量共振",
+      track: "volume",
+      chipColor: directionChipColor(direction),
+    };
+  }
+  return {
+    label: "放量异动",
+    track: "volume",
+    chipColor: "warning",
+  };
+}
+
+export interface AlertShortMetrics {
+  pct30s: number | null;
+  pct60s: number | null;
+  volRatio: number | null;
+  volRatioLabel: string;
+}
+
+function readNum(obj: Record<string, unknown>, key: string): number | null {
+  const v = obj[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** 从单只或共振告警 metrics 中统一提取短窗涨跌幅与量比（兼容单只 5m 兜底与共振 items 聚合） */
+export function extractAlertShortMetrics(
+  metrics: Record<string, unknown> | undefined
+): AlertShortMetrics {
+  const m = metrics || {};
+  const pct30s = readNum(m, "pct_30s") ?? readNum(m, "avg_pct_30s");
+  const pct60s = readNum(m, "pct_60s") ?? readNum(m, "avg_pct_60s");
+
+  const vr30s = readNum(m, "vol_ratio_30s") ?? 0;
+  const vr1m = readNum(m, "vol_ratio_1m") ?? 0;
+  const vr5m = readNum(m, "vol_ratio_5m") ?? 0;
+
+  let volRatio: number | null = null;
+  let volRatioLabel = "短时量比";
+
+  if (vr30s > 0 || vr1m > 0) {
+    volRatio = Math.max(vr30s, vr1m);
+    volRatioLabel = "短时量比";
+  } else if (vr5m > 0) {
+    volRatio = vr5m;
+    volRatioLabel = "5m量比";
+  } else if (Array.isArray(m.items) && m.items.length > 0) {
+    let maxShort = 0;
+    let maxAny = 0;
+    for (const rawItem of m.items) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const item = rawItem as Record<string, unknown>;
+      maxShort = Math.max(
+        maxShort,
+        readNum(item, "vol_ratio_30s") ?? 0,
+        readNum(item, "vol_ratio_1m") ?? 0
+      );
+      maxAny = Math.max(
+        maxAny,
+        readNum(item, "vol_ratio") ?? 0,
+        readNum(item, "vol_ratio_5m") ?? 0
+      );
+    }
+    if (maxShort > 0) {
+      volRatio = maxShort;
+      volRatioLabel = "最高短时量比";
+    } else if (maxAny > 0) {
+      volRatio = maxAny;
+      volRatioLabel = "最高量比";
+    }
+  }
+
+  return {
+    pct30s: pct30s !== null && pct30s !== 0 ? pct30s : null,
+    pct60s: pct60s !== null && pct60s !== 0 ? pct60s : null,
+    volRatio,
+    volRatioLabel,
+  };
+}
+
 /** 统一收敛 STRONG/WARN/HEALTH × BUY/SELL 的红涨护盘 / 绿跌派发 / 橙色异动语义样式 */
 export function getSignalVisualStyle(level: string, direction: string): SignalVisualStyle {
   if (level === "STRONG") {
