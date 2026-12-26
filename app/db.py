@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import statistics
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,7 @@ from app.calendar_cn import previous_trading_day
 from app.config import (
     DEFAULT_THRESHOLDS,
     DEFAULT_WATCHLIST,
+    DEFAULT_WATCHLIST_ROLES,
     LEGACY_DEFAULT_WATCHLIST_CODES,
     settings,
 )
@@ -163,7 +165,19 @@ class Database:
             self._set_raw(conn, key, value)
 
     def get_watchlist(self) -> list[dict[str, Any]]:
-        return self.get_config("watchlist", DEFAULT_WATCHLIST)
+        raw = self.get_config("watchlist", DEFAULT_WATCHLIST)
+        if not isinstance(raw, list):
+            raw = DEFAULT_WATCHLIST
+        normalized: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            entry = dict(item)
+            code = str(entry.get("code", ""))
+            if entry.get("role") not in ("leader", "secondary"):
+                entry["role"] = DEFAULT_WATCHLIST_ROLES.get(code, "leader")
+            normalized.append(entry)
+        return normalized
 
     def get_thresholds(self) -> dict[str, Any]:
         stored = self.get_config("thresholds", {})
@@ -212,9 +226,9 @@ class Database:
             return len(rows)
 
     def get_minute_baseline_with_days(
-        self, code: str, exclude_date: str, lookback_days: int = 10
+        self, code: str, exclude_date: str, lookback_days: int = 15
     ) -> tuple[dict[str, float], int]:
-        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）及实际可用历史交易日天数"""
+        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)成交额中位数（元）及实际可用历史交易日天数"""
         with self.connect() as conn:
             dates = [
                 r["trade_date"]
@@ -233,19 +247,26 @@ class Database:
             placeholders = ",".join("?" for _ in dates)
             rows = conn.execute(
                 f"""
-                SELECT hhmm, AVG(amount) AS avg_amt
+                SELECT hhmm, amount
                 FROM minute_bars
                 WHERE code = ? AND trade_date IN ({placeholders})
-                GROUP BY hhmm
                 """,
                 [code, *dates],
             ).fetchall()
-            return {r["hhmm"]: float(r["avg_amt"] or 0.0) for r in rows}, len(dates)
+            grouped: dict[str, list[float]] = {}
+            for r in rows:
+                grouped.setdefault(str(r["hhmm"]), []).append(float(r["amount"] or 0.0))
+            medians = {
+                hhmm: float(statistics.median(vals))
+                for hhmm, vals in grouped.items()
+                if vals
+            }
+            return medians, len(dates)
 
     def get_minute_baseline_map(
-        self, code: str, exclude_date: str, lookback_days: int = 10
+        self, code: str, exclude_date: str, lookback_days: int = 15
     ) -> dict[str, float]:
-        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)平均成交额（元）"""
+        """返回该 ETF 过去 lookback_days 个交易日每分钟(HH:MM)成交额中位数（元）"""
         bmap, _ = self.get_minute_baseline_with_days(code, exclude_date, lookback_days)
         return bmap
 

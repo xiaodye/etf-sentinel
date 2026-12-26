@@ -102,6 +102,7 @@ export function WatchlistSettingsCard({
                   name: "",
                   exchange: "SH",
                   index_group: groups[0] || "HS300",
+                  role: "leader",
                   enabled: true,
                   weight: 1.0,
                 },
@@ -133,6 +134,7 @@ export function WatchlistSettingsCard({
               <th className="px-3 py-2.5 font-medium">ETF 名称</th>
               <th className="px-3 py-2.5 font-medium">交易所</th>
               <th className="px-3 py-2.5 font-medium">共振指数分组</th>
+              <th className="px-3 py-2.5 font-medium">标的角色</th>
               <th className="px-3 py-2.5 font-medium">权重</th>
               <th className="px-4 py-2.5 text-right font-medium">操作</th>
             </tr>
@@ -140,7 +142,7 @@ export function WatchlistSettingsCard({
           <tbody className="divide-y divide-border">
             {watchlist.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-muted">
+                <td colSpan={8} className="px-4 py-8 text-center text-muted">
                   标的池为空，请点击右上角「新增 ETF」（空池将被保存校验拦截）
                 </td>
               </tr>
@@ -226,6 +228,33 @@ export function WatchlistSettingsCard({
                               {g}
                             </ListBox.Item>
                           ))}
+                        </ListBox>
+                      </Select.Popover>
+                    </Select>
+                  </td>
+                  <td className="px-3 py-2">
+                    <Select
+                      aria-label="标的角色"
+                      className="w-32"
+                      value={w.role || "leader"}
+                      onChange={(key) => {
+                        if (key === "leader" || key === "secondary") {
+                          updateRow(w._rowId, "role", key);
+                        }
+                      }}
+                    >
+                      <Select.Trigger className="h-8 min-h-8 rounded-lg border border-border bg-surface-secondary/50 px-2.5 text-xs">
+                        <Select.Value className="text-xs" />
+                        <Select.Indicator />
+                      </Select.Trigger>
+                      <Select.Popover>
+                        <ListBox>
+                          <ListBox.Item id="leader" textValue="主龙头">
+                            主龙头
+                          </ListBox.Item>
+                          <ListBox.Item id="secondary" textValue="汇金次龙头">
+                            汇金次龙头
+                          </ListBox.Item>
                         </ListBox>
                       </Select.Popover>
                     </Select>

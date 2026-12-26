@@ -49,6 +49,7 @@ export function aggregateDisplayGroups(
   let totalAmountYi = 0;
   let weightedBenchPctSum = 0;
   let weightedPremSum = 0;
+  let weightedIopvPremSum = 0;
 
   for (const g of others) {
     const cnt = Number(g.etf_count || 0);
@@ -59,14 +60,19 @@ export function aggregateDisplayGroups(
     totalAmountYi += Number(g.total_amount_yi || 0);
     weightedBenchPctSum += Number(g.benchmark_pct || 0) * weight;
     weightedPremSum += Number(g.avg_rel_premium_pct || 0) * weight;
+    weightedIopvPremSum +=
+      Number(g.avg_iopv_premium_pct ?? g.avg_rel_premium_pct ?? 0) * weight;
   }
 
   const otherQuotes = quotes.filter((q) => isOtherSubGroup(q.index_group));
   let avgRelPremPct = etfCount > 0 ? Number((weightedPremSum / etfCount).toFixed(2)) : 0;
+  let avgIopvPremPct =
+    etfCount > 0 ? Number((weightedIopvPremSum / etfCount).toFixed(2)) : 0;
   let directionBias: GroupSummary["direction_bias"] = "NEUTRAL";
 
   if (otherQuotes.length > 0) {
     let validPremSum = 0;
+    let validEffPremSum = 0;
     let validPremCnt = 0;
     let strongNet = 0;
     let warnNet = 0;
@@ -74,6 +80,7 @@ export function aggregateDisplayGroups(
     for (const q of otherQuotes) {
       if (Number(q.price || 0) > 0) {
         validPremSum += Number(q.rel_premium_pct || 0);
+        validEffPremSum += Number(q.effective_premium_pct ?? q.rel_premium_pct ?? 0);
         validPremCnt += 1;
       }
       if (q.signal_level === "STRONG") {
@@ -86,6 +93,8 @@ export function aggregateDisplayGroups(
     }
 
     avgRelPremPct = validPremCnt > 0 ? Number((validPremSum / validPremCnt).toFixed(2)) : 0;
+    avgIopvPremPct =
+      validPremCnt > 0 ? Number((validEffPremSum / validPremCnt).toFixed(2)) : 0;
     if (strongNet !== 0) {
       directionBias = strongNet > 0 ? "BUY" : "SELL";
     } else if (warnNet !== 0) {
@@ -111,6 +120,7 @@ export function aggregateDisplayGroups(
     active_strong: activeStrong,
     total_amount_yi: Number(totalAmountYi.toFixed(2)),
     avg_rel_premium_pct: avgRelPremPct,
+    avg_iopv_premium_pct: avgIopvPremPct,
     direction_bias: directionBias,
   };
 

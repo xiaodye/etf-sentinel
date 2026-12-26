@@ -143,7 +143,7 @@ def _build_intraday_series(code: str, trade_date: str | None = None) -> dict[str
     bars = db.get_intraday_bars(code, td)
     thresholds = db.get_thresholds()
     baseline_map = db.get_minute_baseline_map(
-        code, exclude_date=td, lookback_days=int(thresholds.get("baseline_days", 10))
+        code, exclude_date=td, lookback_days=int(thresholds.get("baseline_days", 15))
     )
 
     # 若正在盘中且存在尚未封口落盘的当前分钟增量，实时合并到尾部
@@ -303,8 +303,18 @@ async def get_all_config() -> dict[str, Any]:
 @app.put("/api/config/thresholds")
 async def update_thresholds(payload: dict[str, Any]) -> dict[str, Any]:
     cur = db.get_thresholds()
-    cur.update({k: v for k, v in payload.items() if k in DEFAULT_THRESHOLDS})
+    for k, v in payload.items():
+        if k not in DEFAULT_THRESHOLDS:
+            continue
+        if k == "baseline_days":
+            try:
+                cur[k] = max(5, min(30, int(v)))
+            except (TypeError, ValueError):
+                continue
+        else:
+            cur[k] = v
     db.set_config("thresholds", cur)
+    service.detector.invalidate_baselines()
     return {"ok": True, "thresholds": cur}
 
 

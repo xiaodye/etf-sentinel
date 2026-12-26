@@ -27,6 +27,32 @@ export function formatDirectionCn(dir: string): string {
   return "分歧";
 }
 
+export interface EffectivePremiumInfo {
+  value: number;
+  isIopv: boolean;
+  sourceLabel: "IOPV" | "代理";
+}
+
+export function getEffectivePremium(
+  q: Pick<
+    RealtimeQuote,
+    "effective_premium_pct" | "iopv_premium_pct" | "rel_premium_pct" | "premium_source"
+  >
+): EffectivePremiumInfo {
+  const isIopv = q.premium_source === "iopv" && q.iopv_premium_pct != null;
+  const value =
+    typeof q.effective_premium_pct === "number"
+      ? q.effective_premium_pct
+      : isIopv
+        ? Number(q.iopv_premium_pct)
+        : Number(q.rel_premium_pct || 0);
+  return {
+    value,
+    isIopv,
+    sourceLabel: isIopv ? "IOPV" : "代理",
+  };
+}
+
 export interface VolRatioDisplay {
   text: string;
   colorCls: string;

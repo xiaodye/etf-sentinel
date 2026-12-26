@@ -3,7 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+
+WatchlistRole = Literal["leader", "secondary"]
+PremiumSource = Literal["iopv", "index_proxy"]
 
 
 def code_to_market_code(code: str, exchange: str | None = None) -> str:
@@ -23,6 +27,7 @@ class WatchlistItem(BaseModel):
     name: str
     exchange: Literal["SH", "SZ"]
     index_group: str = "HS300"
+    role: WatchlistRole = "leader"
     enabled: bool = True
     weight: float = 1.0
 
@@ -31,11 +36,28 @@ class WatchlistItem(BaseModel):
         return code_to_market_code(self.code, self.exchange)
 
 
+class FuturesQuote(BaseModel):
+    symbol: str
+    index_group: str
+    name: str
+    price: float = 0.0
+    pre_settle: float = 0.0
+    pct_chg: float = 0.0
+    basis_pct: float = 0.0
+    pct_30s: float = 0.0
+    pct_60s: float = 0.0
+    delta_basis_60s: float = 0.0
+    volume: float = 0.0
+    open_interest: float = 0.0
+    timestamp: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+
 class RealtimeQuote(BaseModel):
     code: str
     name: str
     exchange: str
     index_group: str = ""
+    role: WatchlistRole = "leader"
     price: float = 0.0
     pre_close: float = 0.0
     open_price: float = 0.0
@@ -50,13 +72,23 @@ class RealtimeQuote(BaseModel):
     ask5_amount_wan: float = 0.0            # 五档委卖挂单总额（万元）
     benchmark_pct: float = 0.0              # 跟踪基准指数涨跌幅（%）
     rel_premium_pct: float = 0.0            # 相对基准溢价（etf_pct - benchmark_pct）
+    iopv: float | None = None               # 交易所实时参考净值（IOPV，腾讯主源索引 78）
+    iopv_premium_pct: float | None = None   # 真 IOPV 折溢价率（(price - iopv) / iopv * 100）
+    vwap: float | None = None               # 当日实时成交均价（腾讯主源索引 51）
+    premium_source: PremiumSource = "index_proxy"
     quote_source: Literal["tencent", "sina"] = "tencent"
     source: str = "tencent"
     timestamp: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
+    # 可插拔 L2 逐笔/委托流扩展位（免费源默认 None，未来接入 QMT/掘金 L2 直接填充）
+    l2_large_buy_ratio: float | None = None
+    l2_cancel_rate: float | None = None
+    l2_iceberg_score: float | None = None
+
     # 运行时由 detector 填充的短时指标
     pct_30s: float = 0.0
     pct_60s: float = 0.0
+    delta_prem_60s: float = 0.0
     amount_30s_wan: float = 0.0
     vol_ratio_30s: float = 0.0
     amount_1m_wan: float = 0.0
@@ -67,6 +99,13 @@ class RealtimeQuote(BaseModel):
     outer_inner_delta_5m: float | None = None
     signal_level: str = "NORMAL"            # NORMAL / WARN / STRONG
     signal_direction: str = "NEUTRAL"       # BUY / SELL / NEUTRAL
+
+    @computed_field
+    @property
+    def effective_premium_pct(self) -> float:
+        if self.iopv_premium_pct is not None:
+            return self.iopv_premium_pct
+        return self.rel_premium_pct
 
 
 class AlertRecord(BaseModel):
