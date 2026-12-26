@@ -13,6 +13,7 @@ import httpx
 
 from app.calendar_cn import (
     SH_TZ,
+    classify_intraday_minute_slot,
     is_continuous_trading,
     is_trading_day,
     is_trading_time,
@@ -198,7 +199,7 @@ class SentinelService:
         self._futures_unavailable: bool = False
         self._futures_post_quote_wait_sec: float = FUTURES_POST_QUOTE_WAIT_SEC
         self._last_frame_fingerprint: tuple[Any, ...] | None = None
-        self._last_frame_hhmm: str = ""
+        self._last_frame_slot: tuple[str, str | None] | None = None
         self._last_frame_at: datetime | None = None
         self._health_monitor = CoreHealthMonitor()
 
@@ -590,6 +591,11 @@ class SentinelService:
         f_sig = tuple((k, v.price, v.volume) for k, v in sorted(futures.items()))
         return (source, q_sig, b_sig, f_sig)
 
+    @staticmethod
+    def _frame_slot_key(now: datetime) -> tuple[str, str | None]:
+        minute_hhmm, _is_tail = classify_intraday_minute_slot(now)
+        return (now.strftime("%Y-%m-%d"), minute_hhmm)
+
     def _is_duplicate_frame(
         self,
         fingerprint: tuple[Any, ...],
@@ -603,7 +609,7 @@ class SentinelService:
             return False
         if fingerprint != self._last_frame_fingerprint:
             return False
-        if now.strftime("%Y-%m-%d %H:%M") != self._last_frame_hhmm:
+        if self._frame_slot_key(now) != self._last_frame_slot:
             return False
         elapsed = (now - self._last_frame_at).total_seconds()
         return 0.0 <= elapsed < SAME_FRAME_DEDUP_MAX_AGE_SEC
@@ -625,7 +631,7 @@ class SentinelService:
 
         try:
             quotes, benchmarks, source = await quote_task
-        except Exception:
+        except BaseException:
             if not futures_task.done():
                 futures_task.cancel()
             await asyncio.gather(futures_task, return_exceptions=True)
@@ -665,9 +671,10 @@ class SentinelService:
             )
             return []
 
-        self._last_frame_fingerprint = fingerprint
-        self._last_frame_hhmm = now.strftime("%Y-%m-%d %H:%M")
-        self._last_frame_at = now
+        if evaluate_alerts:
+            self._last_frame_fingerprint = fingerprint
+            self._last_frame_slot = self._frame_slot_key(now)
+            self._last_frame_at = now
 
         alerts = self.detector.process_quotes(
             quotes,
@@ -700,6 +707,10 @@ class SentinelService:
         record.push_error = err
         if record.id is not None:
             self.db.update_alert_push_status(record.id, ok, err)
+            self.broadcaster.publish(
+                "alert_updated",
+                {"id": record.id, "pushed": ok, "push_error": err},
+            )
 
     async def poll_once(self, now: datetime | None = None) -> None:
         now = now or now_cn()

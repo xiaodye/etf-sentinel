@@ -227,28 +227,36 @@ async def test_same_frame_deduplication_skips_identical_tick_but_runs_on_change_
 
     svc.detector.process_quotes = counting_process  # type: ignore[method-assign]
 
-    t0 = datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ)
+    t_slot0 = datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ)  # endpoint 10:00
+    t_slot1_a = datetime(2026, 12, 25, 10, 0, 2, tzinfo=SH_TZ)  # endpoint 10:01
+    t_slot1_b = datetime(2026, 12, 25, 10, 0, 4, tzinfo=SH_TZ)  # endpoint 10:01
+    t_slot1_c = datetime(2026, 12, 25, 10, 0, 6, tzinfo=SH_TZ)  # endpoint 10:01
     async with svc.broadcaster.subscribe() as sub_q:
-        # 1. 首帧：正常处理并广播 SSE
-        await svc.poll_once(now=t0)
+        # 0. 手动刷新（evaluate_alerts=False）不应污染告警轮询去重态
+        await svc.refresh_snapshot_now(evaluate_alerts=False, now=t_slot0)
         assert process_calls == 1
         assert sub_q.qsize() == 1
 
-        # 2. 2 秒后同分钟完全相同的帧：去重跳过检测与重复 SSE 广播
-        await svc.poll_once(now=t0 + timedelta(seconds=2))
-        assert process_calls == 1
-        assert sub_q.qsize() == 1
-
-        # 3. 再过 2 秒价格/成交量变化：立刻处理并广播
-        current_quote[0] = _make_quote(price=4.02, volume=10_500_000.0, amount=42_200_000.0)
-        await svc.poll_once(now=t0 + timedelta(seconds=4))
+        # 1. 紧接着 10:00:00 正式轮询（evaluate_alerts=True）：即便同帧也必须执行告警判定
+        await svc.poll_once(now=t_slot0)
         assert process_calls == 2
         assert sub_q.qsize() == 2
 
-        # 4. 跨分钟（10:01:00）即使价格未变：不能跳过，确保分钟线封口
-        await svc.poll_once(now=datetime(2026, 12, 25, 10, 1, 0, tzinfo=SH_TZ))
+        # 2. 10:00:02 跨过 10:00 -> 10:01 分钟终点槽位：不能去重，确保 10:00 分钟线封口
+        await svc.poll_once(now=t_slot1_a)
         assert process_calls == 3
         assert sub_q.qsize() == 3
+
+        # 3. 10:00:04 处于同一分钟槽位（10:01）且行情完全相同：去重跳过检测与重复 SSE 广播
+        await svc.poll_once(now=t_slot1_b)
+        assert process_calls == 3
+        assert sub_q.qsize() == 3
+
+        # 4. 10:00:06 同一分钟槽位内价格/成交量变化：立刻处理并广播
+        current_quote[0] = _make_quote(price=4.02, volume=10_500_000.0, amount=42_200_000.0)
+        await svc.poll_once(now=t_slot1_c)
+        assert process_calls == 4
+        assert sub_q.qsize() == 4
 
     await svc.stop()
 
@@ -310,9 +318,15 @@ async def test_alerts_broadcast_to_sse_before_feishu_and_push_concurrently(
         await svc.poll_once(now=datetime(2026, 12, 25, 10, 20, 0, tzinfo=SH_TZ))
         elapsed = time.perf_counter() - t_start
 
+        emitted_events: list[str] = []
+        while not sub_q.empty():
+            ev_name, _payload = sub_q.get_nowait()
+            emitted_events.append(ev_name)
+
     # 2 条飞书推送并发执行，应明显小于串行 0.24s
     assert elapsed < 0.20, f"Expected concurrent Feishu pushes (<0.20s), got {elapsed:.3f}s"
     assert sse_seen_before_push == [True, True]
+    assert emitted_events == ["alert", "alert", "alert_updated", "alert_updated"]
 
     persisted = db.get_alerts(trade_date="2026-12-25")
     assert len(persisted) == 2

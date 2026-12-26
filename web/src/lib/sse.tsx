@@ -137,6 +137,11 @@ export function SseProvider({ children }: { children: ReactNode }) {
         }
       });
 
+      es.addEventListener("alert_updated", () => {
+        markConnected();
+        void queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      });
+
       es.onerror = () => {
         if (disposed) return;
         if (disconnectTimerRef.current === null) {
