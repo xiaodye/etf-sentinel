@@ -7,6 +7,9 @@ from typing import Any
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_WEB_BASE_URL = "http://100.100.1.88:8765"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -14,6 +17,7 @@ class Settings(BaseSettings):
     feishu_app_secret: str = ""
     feishu_receive_id: str = ""
     feishu_receive_id_type: str = "open_id"
+    feishu_web_base_url: str = DEFAULT_WEB_BASE_URL
 
     app_host: str = "0.0.0.0"
     app_port: int = 8765
