@@ -189,16 +189,15 @@ export function ThresholdsSettingsCard({
               <Switch
                 key={sf.key}
                 size="sm"
-                className="flex flex-row items-center gap-2.5"
                 isSelected={Boolean(thresholds[sf.key])}
                 onChange={(checked) =>
                   setThresholds((prev) => ({ ...prev, [sf.key]: checked }))
                 }
               >
-                <Switch.Control>
-                  <Switch.Thumb />
-                </Switch.Control>
-                <Switch.Content>
+                <Switch.Content className="flex flex-row items-center gap-2.5">
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
                   <Label className="text-xs font-normal text-foreground">{sf.label}</Label>
                 </Switch.Content>
               </Switch>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Button, Card, Input, ListBox, Select, Switch, toast } from "@heroui/react";
+import { Button, Card, Input, ListBox, Select, Switch, Tooltip, toast } from "@heroui/react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { sentinelApi } from "../../lib/api";
 import type { WatchlistConfigItem } from "../../types/api";
@@ -154,9 +154,11 @@ export function WatchlistSettingsCard({
                       isSelected={w.enabled}
                       onChange={(checked) => updateRow(w._rowId, "enabled", checked)}
                     >
-                      <Switch.Control>
-                        <Switch.Thumb />
-                      </Switch.Control>
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
                     </Switch>
                   </td>
                   <td className="px-3 py-2">
@@ -243,18 +245,23 @@ export function WatchlistSettingsCard({
                     />
                   </td>
                   <td className="px-4 py-2 text-right">
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="danger-soft"
-                      className="h-8 w-8 rounded-lg"
-                      aria-label={`删除 ${w.code || idx}`}
-                      onPress={() =>
-                        setWatchlist((prev) => prev.filter((item) => item._rowId !== w._rowId))
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 stroke-[1.5]" />
-                    </Button>
+                    <Tooltip delay={200}>
+                      <Tooltip.Trigger className="inline-flex">
+                        <Button
+                          isIconOnly
+                          isDisabled
+                          size="sm"
+                          variant="danger-soft"
+                          className="h-8 w-8 rounded-lg"
+                          aria-label={`删除 ${w.code || idx}（已禁用）`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 stroke-[1.5]" />
+                        </Button>
+                      </Tooltip.Trigger>
+                      <Tooltip.Content>
+                        核心宽基标的已锁定，暂不支持删除，可通过左侧开关停用
+                      </Tooltip.Content>
+                    </Tooltip>
                   </td>
                 </tr>
               ))
