@@ -50,6 +50,14 @@ BENCHMARK_INDICES: dict[str, dict[str, str]] = {
     "SSE": {"market_code": "sh000001", "code": "000001", "name": "上证指数"},
 }
 
+# 四大股指期货主力连续合约映射（新浪免费辅助源）
+INDEX_FUTURES_MAP: dict[str, dict[str, str]] = {
+    "HS300": {"symbol": "IF0", "sina_code": "nf_IF0", "name": "沪深300期指"},
+    "SSE50": {"symbol": "IH0", "sina_code": "nf_IH0", "name": "上证50期指"},
+    "CSI500": {"symbol": "IC0", "sina_code": "nf_IC0", "name": "中证500期指"},
+    "CSI1000": {"symbol": "IM0", "sina_code": "nf_IM0", "name": "中证1000期指"},
+}
+
 # 旧版默认 11 只标的顺序（用于自动无痛升级未自定义过的本地数据库）
 LEGACY_DEFAULT_WATCHLIST_CODES: tuple[str, ...] = (
     "510300",

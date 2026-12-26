@@ -9,8 +9,10 @@ import httpx
 from app.calendar_cn import now_cn
 from app.config import BENCHMARK_INDICES
 from app.fetchers._sources import (
+    SINA_REALTIME_HEADERS,
     managed_http_client,
     parse_tencent_qt_amount_yuan,
+    safe_float,
 )
 from app.models import RealtimeQuote, WatchlistItem
 
@@ -22,10 +24,8 @@ SINA_QUOTE_URL = "https://hq.sinajs.cn/list="
 TENCENT_REALTIME_TIMEOUT = 3.0
 SINA_REALTIME_TIMEOUT = 3.0
 
-SINA_HEADERS = {
-    "User-Agent": "Mozilla/5.0",
-    "Referer": "https://finance.sina.com.cn",
-}
+SINA_HEADERS = SINA_REALTIME_HEADERS
+_safe_float = safe_float
 
 
 def _build_symbol_maps(
@@ -43,15 +43,6 @@ def _build_symbol_maps(
         bench_lookup[mc] = grp
     all_codes = list(dict.fromkeys(etf_codes + bench_codes))
     return all_codes, watch_mc_map, bench_lookup
-
-
-def _safe_float(v: Any, default: float = 0.0) -> float:
-    if v is None or v == "-" or v == "":
-        return default
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return default
 
 
 async def fetch_tencent_batch(

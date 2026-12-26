@@ -23,6 +23,29 @@ def _tx_quote_body(codes_prices: list[tuple[str, str, float]], ts: str = "202612
     return "\n".join(lines).encode("gbk")
 
 
+def _sina_futures_body() -> bytes:
+    def row(sym: str, name: str, price: float, pre: float) -> str:
+        f = ["0"] * 50
+        f[0] = f"{pre:.3f}"
+        f[1] = f"{price:.3f}"
+        f[2] = f"{pre:.3f}"
+        f[3] = f"{price:.3f}"
+        f[4] = "10000"
+        f[6] = "50000"
+        f[13] = f"{pre:.3f}"
+        f[49] = name
+        return f'var hq_str_nf_{sym}="{",".join(f)}";'
+
+    return "\n".join(
+        [
+            row("IF0", "沪深300指数期货连续", 4000.0, 4000.0),
+            row("IH0", "上证50指数期货连续", 2700.0, 2700.0),
+            row("IC0", "中证500指数期货连续", 6200.0, 6200.0),
+            row("IM0", "中证1000指数期货连续", 5800.0, 5800.0),
+        ]
+    ).encode("gbk")
+
+
 def _seed_3d_baselines(db: Database, codes: list[str]) -> None:
     bars = []
     for d in ("2026-12-22", "2026-12-23", "2026-12-24"):
@@ -35,13 +58,17 @@ def _seed_3d_baselines(db: Database, codes: list[str]) -> None:
 async def test_healthy_tencent_poll_has_empty_degraded_items_and_zero_eastmoney_calls(
     tmp_path,
 ) -> None:
-    """Seam 1: Healthy Tencent polling makes 0 Eastmoney/Sina calls, emits [] degraded_items, and omits close report health footnote."""
-    seen_hosts: list[str] = []
+    """Seam 1: Healthy Tencent polling makes 0 Eastmoney/Sina-ETF calls, emits [] degraded_items, and omits close report health footnote."""
+    seen_etf_hosts: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        seen_hosts.append(request.url.host)
+        assert "eastmoney" not in request.url.host
         if "qt.gtimg.cn" in request.url.host:
+            seen_etf_hosts.append(request.url.host)
             return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.0)]))
+        if "sinajs.cn" in request.url.host and "nf_IF0" in str(request.url):
+            return httpx.Response(200, content=_sina_futures_body())
+        seen_etf_hosts.append(request.url.host)
         return httpx.Response(404)
 
     db = Database(tmp_path / "healthy.db")
@@ -54,7 +81,7 @@ async def test_healthy_tencent_poll_has_empty_degraded_items_and_zero_eastmoney_
 
     await svc.poll_once(now=datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ))
 
-    assert seen_hosts == ["qt.gtimg.cn"]
+    assert seen_etf_hosts == ["qt.gtimg.cn"]
     degraded = svc.build_degraded_items(now=datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ))
     assert degraded == []
 
@@ -85,6 +112,8 @@ async def test_quote_degraded_5m_pushes_once_per_day_excludes_lunch_and_recovers
                 return httpx.Response(502)
             return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.01)]))
         if "sinajs.cn" in request.url.host:
+            if "nf_IF0" in str(request.url):
+                return httpx.Response(200, content=_sina_futures_body())
             return httpx.Response(200, content=sina_body)
         if "open.feishu.cn" in request.url.host:
             if request.url.path.endswith("/tenant_access_token/internal"):
@@ -237,6 +266,8 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
                 rows.append(("sz159919", "159919", 4.10))
             return httpx.Response(200, content=_tx_quote_body(rows))
         if "sinajs.cn" in request.url.host:
+            if "nf_IF0" in str(request.url):
+                return httpx.Response(200, content=_sina_futures_body())
             return httpx.Response(200, content=sina_body)
         if "open.feishu.cn" in request.url.host:
             feishu_hits += 1

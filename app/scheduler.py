@@ -27,10 +27,11 @@ from app.engine.reports import (
     build_preopen_share_report_card,
     format_szse_dropped_detail,
 )
+from app.fetchers.futures import SinaFuturesProvider
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
-from app.fetchers.providers import FreeQuoteProvider, QuoteProvider
+from app.fetchers.providers import FreeQuoteProvider, FuturesProvider, QuoteProvider
 from app.fetchers.shares import sync_official_shares
-from app.models import AlertRecord, DegradedItem, WatchlistItem
+from app.models import AlertRecord, DegradedItem, FuturesQuote, WatchlistItem
 from app.notifier.feishu import FeishuNotifier
 from app.sse import SSEBroadcaster
 
@@ -173,10 +174,12 @@ class SentinelService:
         db: Database,
         transport: httpx.AsyncBaseTransport | None = None,
         quote_provider: QuoteProvider | None = None,
+        futures_provider: FuturesProvider | None = None,
     ) -> None:
         self.db = db
         self._transport = transport
         self.quote_provider: QuoteProvider = quote_provider or FreeQuoteProvider()
+        self.futures_provider: FuturesProvider = futures_provider or SinaFuturesProvider()
         self.detector = AnomalyDetector(db)
         self.notifier = FeishuNotifier(
             db, transport=transport, client_getter=self.get_http_client
@@ -187,6 +190,7 @@ class SentinelService:
         self._poll_running = False
         self.last_share_sync: dict[str, Any] = {}
         self.backfill_status: str = "idle"
+        self._futures_unavailable: bool = False
         self._health_monitor = CoreHealthMonitor()
 
     def _quote_degraded_status(self, enabled_codes: list[str]) -> tuple[bool, list[str]]:
@@ -296,6 +300,17 @@ class SentinelService:
                 )
             )
 
+        # 5. futures_unavailable: 股指期货辅助接口暂不可用（info 级别，绝不推失明健康告警）
+        if self.detector.latest_quotes and self._futures_unavailable:
+            items.append(
+                DegradedItem(
+                    code="futures_unavailable",
+                    severity="info",
+                    label="期指辅助暂不可用",
+                    detail="新浪股指期货（IF0/IH0/IC0/IM0）实时辅助接口暂不可用，期现因果因子已自动弃权，不影响 ETF 主行情轮询。",
+                )
+            )
+
         return items
 
     def build_degraded_items(self, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -324,6 +339,7 @@ class SentinelService:
                     "avg_iopv_premium_source": "index_proxy",
                     "base_secondary_share": None,
                     "secondary_share_surge": None,
+                    "futures_causality": "UNAVAILABLE",
                     "direction_bias": "NEUTRAL",
                 },
             )
@@ -382,6 +398,9 @@ class SentinelService:
             gm = self.detector.latest_group_metrics.get(g) or {}
             entry["base_secondary_share"] = gm.get("base_secondary_share")
             entry["secondary_share_surge"] = gm.get("secondary_share_surge")
+            entry["futures_causality"] = self.detector.latest_group_causality.get(
+                g, "UNAVAILABLE"
+            )
             strong_net = meta["strong_buy"] - meta["strong_sell"]
             warn_net = meta["warn_buy"] - meta["warn_sell"]
             if strong_net > 0:
@@ -406,6 +425,9 @@ class SentinelService:
             "backfill_status": self.backfill_status,
             "degraded_items": self.build_degraded_items(now=now),
             "benchmarks": self.detector.latest_benchmarks,
+            "futures": {
+                sym: fq.model_dump() for sym, fq in self.detector.latest_futures.items()
+            },
             "groups": list(groups.values()),
             "quotes": quotes,
         }
@@ -520,6 +542,21 @@ class SentinelService:
         quotes, benchmarks, source = await self.quote_provider.fetch_quotes(
             wl, client=self.get_http_client()
         )
+        futures: dict[str, FuturesQuote] = {}
+        try:
+            futures = await self.futures_provider.fetch_futures(
+                benchmarks, client=self.get_http_client()
+            )
+            if not futures:
+                logger.warning("Index futures fetch returned empty payload (isolated)")
+                self._futures_unavailable = True
+            else:
+                self._futures_unavailable = False
+        except Exception as e:
+            logger.warning("Index futures fetch failed (isolated): %s", e)
+            self._futures_unavailable = True
+            futures = {}
+
         alerts = self.detector.process_quotes(
             quotes,
             benchmarks,
@@ -527,6 +564,7 @@ class SentinelService:
             now=now,
             record_minute_bars=is_trading_time(now),
             evaluate_alerts=evaluate_alerts,
+            futures=futures,
         )
         enabled_codes = [w.code for w in wl if w.enabled]
         self._health_monitor.sync_clocks(

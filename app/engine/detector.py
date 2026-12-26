@@ -13,11 +13,18 @@ from app.calendar_cn import (
     now_cn,
     recent_trading_minute_labels,
 )
-from app.config import LARGE_CAP_GROUPS
+from app.config import INDEX_FUTURES_MAP, LARGE_CAP_GROUPS
 from app.db import Database
-from app.models import AlertRecord, RealtimeQuote
+from app.models import AlertRecord, FuturesCausality, FuturesQuote, RealtimeQuote
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class FuturesTickSample:
+    ts: datetime
+    price: float
+    basis_pct: float
 
 
 @dataclass
@@ -149,6 +156,8 @@ class AnomalyDetector:
         self._current_date: str = ""
         # code -> deque[TickSample] (保留近 15 分钟快照，3s 轮询约 300 条)
         self._ticks: dict[str, deque[TickSample]] = {}
+        # symbol -> deque[FuturesTickSample] (四大股指期货短窗采样)
+        self._futures_ticks: dict[str, deque[FuturesTickSample]] = {}
         # code -> MinuteBaseline (历史同时段均值 + 可用基线天数)
         self._baselines: dict[str, MinuteBaseline] = {}
         # code -> 当日盘中分钟累加器
@@ -162,6 +171,8 @@ class AnomalyDetector:
         # 最新状态缓存（供 Web 看板秒查）
         self.latest_quotes: list[RealtimeQuote] = []
         self.latest_benchmarks: dict[str, dict[str, Any]] = {}
+        self.latest_futures: dict[str, FuturesQuote] = {}
+        self.latest_group_causality: dict[str, FuturesCausality] = {}
         self.latest_group_metrics: dict[str, dict[str, Any]] = {}
         self.latest_source: str = ""
         self.last_poll_at: str = ""
@@ -178,11 +189,14 @@ class AnomalyDetector:
         if trade_date != self._current_date:
             self._current_date = trade_date
             self._ticks.clear()
+            self._futures_ticks.clear()
             self._baselines.clear()
             self._minute_acc.clear()
             self._recent_triggers.clear()
             self._recent_fast_triggers.clear()
             self._cooldowns.clear()
+            self.latest_futures.clear()
+            self.latest_group_causality.clear()
             self.latest_group_metrics.clear()
 
     def _get_baseline_info(
@@ -720,6 +734,7 @@ class AnomalyDetector:
             "iopv_premium_pct": q.iopv_premium_pct,
             "premium_source": q.premium_source,
             "delta_prem_60s": q.delta_prem_60s,
+            "futures_causality": self.latest_group_causality.get(q.index_group, "UNAVAILABLE"),
             "vol_ratio_30s": q.vol_ratio_30s,
             "vol_ratio_1m": q.vol_ratio_1m,
             "vol_ratio_5m": q.vol_ratio_5m,
@@ -793,6 +808,120 @@ class AnomalyDetector:
                 }
         return result
 
+    @staticmethod
+    def _futures_window_ref(
+        samples: deque[FuturesTickSample], now: datetime, seconds: int
+    ) -> tuple[FuturesTickSample | None, float]:
+        if len(samples) < 2:
+            return None, 0.0
+        cutoff = now - timedelta(seconds=seconds)
+        ref = next((s for s in samples if s.ts >= cutoff), samples[0])
+        elapsed = (samples[-1].ts - ref.ts).total_seconds()
+        return ref, elapsed
+
+    def _update_futures_windows(
+        self, futures: dict[str, FuturesQuote] | None, now: datetime
+    ) -> tuple[dict[str, FuturesQuote], dict[str, float]]:
+        """维护四大股指期货连续有效短窗采样，计算 pct_30s / pct_60s / delta_basis_60s"""
+        if not futures:
+            self._futures_ticks.clear()
+            return {}, {}
+
+        updated: dict[str, FuturesQuote] = {}
+        elapsed_60s_map: dict[str, float] = {}
+        active_symbols = set(futures.keys())
+        for stale_sym in list(self._futures_ticks.keys()):
+            if stale_sym not in active_symbols:
+                self._futures_ticks.pop(stale_sym, None)
+
+        for sym, fq in futures.items():
+            if fq.price <= 0:
+                continue
+            samples = self._futures_ticks.setdefault(sym, deque(maxlen=300))
+            samples.append(FuturesTickSample(ts=now, price=fq.price, basis_pct=fq.basis_pct))
+
+            ref_30, elapsed_30 = self._futures_window_ref(samples, now, 30)
+            if ref_30 is not None and elapsed_30 >= 12 and ref_30.price > 0:
+                fq.pct_30s = round((fq.price - ref_30.price) / ref_30.price * 100.0, 3)
+            else:
+                fq.pct_30s = 0.0
+
+            ref_60, elapsed_60 = self._futures_window_ref(samples, now, 60)
+            elapsed_60s_map[sym] = elapsed_60
+            if ref_60 is not None and elapsed_60 >= 20 and ref_60.price > 0:
+                fq.pct_60s = round((fq.price - ref_60.price) / ref_60.price * 100.0, 3)
+                fq.delta_basis_60s = round(fq.basis_pct - ref_60.basis_pct, 3)
+            else:
+                fq.pct_60s = 0.0
+                fq.delta_basis_60s = 0.0
+
+            updated[sym] = fq
+
+        return updated, elapsed_60s_map
+
+    @staticmethod
+    def _evaluate_group_causality(
+        quotes: list[RealtimeQuote],
+        futures: dict[str, FuturesQuote],
+        elapsed_60s_map: dict[str, float],
+    ) -> dict[str, FuturesCausality]:
+        """按指数分组评估期现因果状态：ETF_LED / FUTURES_LED / SYNC / UNAVAILABLE"""
+        quotes_by_group: dict[str, list[RealtimeQuote]] = {}
+        for q in quotes:
+            quotes_by_group.setdefault(q.index_group, []).append(q)
+
+        result: dict[str, FuturesCausality] = {}
+        for grp, grp_quotes in quotes_by_group.items():
+            f_cfg = INDEX_FUTURES_MAP.get(grp)
+            if not f_cfg:
+                result[grp] = "UNAVAILABLE"
+                continue
+            sym = f_cfg["symbol"]
+            fq = futures.get(sym)
+            elapsed = elapsed_60s_map.get(sym, 0.0)
+            if fq is None or elapsed < 20.0:
+                result[grp] = "UNAVAILABLE"
+                continue
+
+            valid_quotes = [q for q in grp_quotes if q.price > 0 and q.amount > 0]
+            iopv_quotes = [q for q in valid_quotes if q.premium_source == "iopv"]
+
+            # 1) FUTURES_LED：期指 30s/60s 率先剧烈异动且基差同向扩张，ETF 真 IOPV 无明显主动偏离
+            fut_shock_30s = abs(fq.pct_30s) >= 0.25
+            fut_shock_60s = abs(fq.pct_60s) >= 0.35
+            if fut_shock_30s or fut_shock_60s:
+                fut_move = fq.pct_30s if fut_shock_30s else fq.pct_60s
+                fut_dir = 1 if fut_move > 0 else -1
+                basis_expand = (fq.delta_basis_60s * fut_dir) >= 0.10
+                max_abs_delta_prem = max(
+                    (abs(q.delta_prem_60s) for q in iopv_quotes), default=0.0
+                )
+                if basis_expand and max_abs_delta_prem < 0.05:
+                    result[grp] = "FUTURES_LED"
+                    continue
+
+            # 2) ETF_LED：ETF 放量且真 IOPV 发生同向显著跃迁，期货未出现同向抢跑或 ETF 涨跌幅领先期货
+            etf_led = False
+            for q in iopv_quotes:
+                if max(q.vol_ratio_1m, q.vol_ratio_5m) < 3.0:
+                    continue
+                if abs(q.delta_prem_60s) < 0.08:
+                    continue
+                etf_dir = 1 if q.delta_prem_60s > 0 else -1
+                if q.signal_direction == "BUY" and etf_dir < 0:
+                    continue
+                if q.signal_direction == "SELL" and etf_dir > 0:
+                    continue
+                no_fut_frontrun = (fq.delta_basis_60s * etf_dir) < 0.12
+                etf_leads_price = (q.pct_60s * etf_dir) > (fq.pct_60s * etf_dir)
+                if no_fut_frontrun or etf_leads_price:
+                    etf_led = True
+                    break
+
+            result[grp] = "ETF_LED" if etf_led else "SYNC"
+
+        return result
+
     def process_quotes(
         self,
         quotes: list[RealtimeQuote],
@@ -801,6 +930,7 @@ class AnomalyDetector:
         now: datetime | None = None,
         record_minute_bars: bool = True,
         evaluate_alerts: bool = True,
+        futures: dict[str, FuturesQuote] | None = None,
     ) -> list[AlertRecord]:
         """
         输入一轮实时快照，并行计算极速急拉/急跌快信号与国家队放量共振信号，返回本轮新产生的告警列表。
@@ -809,6 +939,9 @@ class AnomalyDetector:
         trade_date = now.strftime("%Y-%m-%d")
         hhmm = minute_endpoint_for_baseline(now)
         self._reset_if_new_day(trade_date)
+
+        updated_futures, fut_elapsed_map = self._update_futures_windows(futures, now)
+        self.latest_futures = updated_futures
 
         thresholds = self.db.get_thresholds()
         lookback_days = int(thresholds.get("baseline_days", 15))
@@ -1020,6 +1153,12 @@ class AnomalyDetector:
                 q.signal_level = "WARN"
             else:
                 q.signal_level = "NORMAL"
+
+        # 在告警发射前先计算组内次龙头份额与期现因果状态，供单只/共振 metrics 消费
+        self.latest_group_causality = self._evaluate_group_causality(
+            quotes, updated_futures, fut_elapsed_map
+        )
+        self.latest_group_metrics = self._compute_group_share_metrics(group_share_acc)
 
         resonance_covered: set[tuple[str, str]] = set()
 
@@ -1277,7 +1416,6 @@ class AnomalyDetector:
                     )
                 )
 
-        self.latest_group_metrics = self._compute_group_share_metrics(group_share_acc)
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks
         self.latest_source = source
