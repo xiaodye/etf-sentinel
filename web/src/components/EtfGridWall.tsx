@@ -19,6 +19,11 @@ import {
 } from "../lib/format";
 import { IntradayMiniChart } from "./IntradayMiniChart";
 import { PeriodControls } from "./PeriodControls";
+import {
+  OTHER_GROUP_KEY,
+  OTHER_GROUP_LABEL,
+  isOtherSubGroup,
+} from "../lib/groups";
 
 interface EtfGridWallProps {
   quotes: RealtimeQuote[];
@@ -86,7 +91,9 @@ export function EtfGridWall({
     const base =
       selectedGroup === "ALL"
         ? quotes
-        : quotes.filter((q) => q.index_group === selectedGroup);
+        : selectedGroup === OTHER_GROUP_KEY
+          ? quotes.filter((q) => isOtherSubGroup(q.index_group))
+          : quotes.filter((q) => q.index_group === selectedGroup);
 
     if (sortBy === "default") return base;
     return [...base].sort((a, b) => Number(b[sortBy] || 0) - Number(a[sortBy] || 0));
@@ -135,7 +142,7 @@ export function EtfGridWall({
               className="h-8 rounded-lg px-3 text-xs text-muted"
               onPress={() => onSelectGroup("ALL")}
             >
-              清除分组 ({selectedGroup})
+              清除分组 ({selectedGroup === OTHER_GROUP_KEY ? OTHER_GROUP_LABEL : selectedGroup})
             </Button>
           )}
 

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { GroupSummary } from "../types/api";
 import {
   STALE_FLOW_BADGE_CLASS,
@@ -6,6 +7,11 @@ import {
   fmtSigned,
   getSignalVisualStyle,
 } from "../lib/format";
+import {
+  OTHER_GROUP_KEY,
+  aggregateDisplayGroups,
+  isOtherSubGroup,
+} from "../lib/groups";
 
 interface ResonanceStripProps {
   groups: GroupSummary[];
@@ -18,12 +24,16 @@ export function ResonanceStrip({
   selectedGroup,
   onSelectGroup,
 }: ResonanceStripProps) {
-  if (!groups.length) return null;
+  const displayGroups = useMemo(() => aggregateDisplayGroups(groups), [groups]);
+
+  if (!displayGroups.length) return null;
 
   return (
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-      {groups.map((g) => {
-        const isSelected = selectedGroup === g.group;
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+      {displayGroups.map((g) => {
+        const isOther = g.group === OTHER_GROUP_KEY;
+        const isSelected =
+          selectedGroup === g.group || (isOther && isOtherSubGroup(selectedGroup));
         const hasStrong = g.active_strong > 0;
         const hasWarn = g.active_warn > 0;
 
@@ -61,7 +71,7 @@ export function ResonanceStrip({
             </div>
 
             <div className="flex items-baseline justify-between text-xs tabular-nums">
-              <span className="text-muted">基准</span>
+              <span className="text-muted">{isOther ? "均涨跌" : "基准"}</span>
               <span className={`font-mono font-medium ${ashareTextClass(g.benchmark_pct)}`}>
                 {fmtSigned(g.benchmark_pct, 2, "%")}
               </span>
