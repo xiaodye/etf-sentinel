@@ -51,6 +51,8 @@ def _build_symbol_maps(
     bench_codes: list[str] = []
     bench_lookup: dict[str, str] = {}
     for grp, b in BENCHMARK_INDICES.items():
+        if not b.get("secid"):
+            continue
         mc = secid_to_market_code(b["secid"])
         bench_codes.append(mc)
         bench_lookup[mc] = grp
@@ -78,7 +80,7 @@ async def fetch_eastmoney_batch(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """一次 HTTP 请求同时拉取全部监控 ETF + 全部基准指数的实时行情与主力资金流"""
     secids = [item.em_secid for item in watchlist]
-    bench_secids = [b["secid"] for b in BENCHMARK_INDICES.values()]
+    bench_secids = [b["secid"] for b in BENCHMARK_INDICES.values() if b.get("secid")]
     all_secids = list(dict.fromkeys(secids + bench_secids))
 
     params = {
@@ -95,7 +97,9 @@ async def fetch_eastmoney_batch(
     diffs = (payload.get("data") or {}).get("diff") or []
 
     watch_codes = {item.code for item in watchlist}
-    bench_code_to_group = {b["code"]: grp for grp, b in BENCHMARK_INDICES.items()}
+    bench_code_to_group = {
+        b["code"]: grp for grp, b in BENCHMARK_INDICES.items() if b.get("code")
+    }
 
     etf_map: dict[str, dict[str, Any]] = {}
     bench_map: dict[str, dict[str, Any]] = {}
@@ -337,7 +341,12 @@ async def fetch_realtime_quotes(
         em_main = (em or {}).get("main_net_inflow")
         has_live_em = em is not None and em_main is not None
 
-        bench = benchmarks.get(item.index_group, {})
+        bench_cfg = BENCHMARK_INDICES.get(item.index_group, {})
+        bench = benchmarks.get(item.index_group) or (
+            benchmarks.get(bench_cfg["proxy_group"], {})
+            if bench_cfg.get("proxy_group")
+            else {}
+        )
         bench_pct = float(bench.get("pct_chg", 0.0))
         pct_chg = float(primary.get("pct_chg", 0.0))
         rel_prem = round(pct_chg - bench_pct, 3) if bench else 0.0
