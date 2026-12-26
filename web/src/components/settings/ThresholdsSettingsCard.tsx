@@ -54,7 +54,6 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
       { key: "strong_amount_5m_wan", label: "5m 强爆量门槛 (万)", step: "1000" },
       { key: "min_amount_1m_wan", label: "1m 最低成交门槛 (万)", step: "200" },
       { key: "premium_threshold_pct", label: "相对指数溢价门槛 (%)", step: "0.02" },
-      { key: "big_flow_5m_wan", label: "5m 主力净流门槛 (万)", step: "500" },
       { key: "resonance_window_sec", label: "放量共振窗口 (秒)", step: "10" },
       { key: "same_group_resonance_count", label: "同指数共振只数", step: "1" },
       { key: "cross_group_resonance_count", label: "跨指数共振只数", step: "1" },

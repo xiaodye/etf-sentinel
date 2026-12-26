@@ -12,10 +12,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.calendar_cn import latest_completed_trading_day, market_status_label, now_cn
-from app.config import BENCHMARK_INDICES, settings
+from app.config import BENCHMARK_INDICES, DEFAULT_THRESHOLDS, settings
 from app.db import db
 from app.engine.reports import attach_official_day_flows_to_alerts, build_shares_history_payload
-from app.fetchers.klines import PERIOD_TO_KLT, fetch_klines_batch, fetch_single_kline_series
+from app.fetchers.klines import SUPPORTED_PERIODS, fetch_klines_batch, fetch_single_kline_series
 from app.fetchers.shares import sync_official_shares
 from app.models import WatchlistItem
 from app.scheduler import SentinelService
@@ -209,7 +209,7 @@ async def get_intraday_batch(trade_date: str | None = None) -> dict[str, Any]:
 
 @app.get("/api/klines-batch")
 async def get_klines_batch_api(period: str = "1d", limit: int = 160) -> dict[str, Any]:
-    if period not in PERIOD_TO_KLT:
+    if period not in SUPPORTED_PERIODS:
         raise HTTPException(status_code=400, detail=f"不支持的 K 线周期: {period}")
     lim = min(260, max(60, limit))
     wl = service.get_watchlist_models()
@@ -221,7 +221,7 @@ async def get_klines_batch_api(period: str = "1d", limit: int = 160) -> dict[str
 
 @app.get("/api/klines/{code}")
 async def get_single_kline_api(code: str, period: str = "1d", limit: int = 180) -> dict[str, Any]:
-    if period not in PERIOD_TO_KLT:
+    if period not in SUPPORTED_PERIODS:
         raise HTTPException(status_code=400, detail=f"不支持的 K 线周期: {period}")
     wl_map = {w.code: w for w in service.get_watchlist_models()}
     item = wl_map.get(code)
@@ -303,7 +303,7 @@ async def get_all_config() -> dict[str, Any]:
 @app.put("/api/config/thresholds")
 async def update_thresholds(payload: dict[str, Any]) -> dict[str, Any]:
     cur = db.get_thresholds()
-    cur.update(payload)
+    cur.update({k: v for k, v in payload.items() if k in DEFAULT_THRESHOLDS})
     db.set_config("thresholds", cur)
     return {"ok": True, "thresholds": cur}
 

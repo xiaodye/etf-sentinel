@@ -56,23 +56,6 @@ def build_close_report_card(
     warn_cnt = sum(1 for a in alerts if a["level"] == "WARN")
 
     total_turnover_yi = round(sum(q.amount for q in quotes) / 1e8, 2)
-    known_main_quotes = [q for q in quotes if q.main_net_inflow is not None]
-    stale_main_quotes = [q for q in known_main_quotes if q.main_flow_status == "stale"]
-
-    main_note = ""
-    if not known_main_quotes:
-        main_kpi_md = f"**{color_md('不可用', 'grey')}**"
-        main_note = "东财主力流当日未连通（不可用）"
-    else:
-        total_main_yi = round(
-            sum(float(q.main_net_inflow) for q in known_main_quotes if q.main_net_inflow is not None) / 1e8,
-            2,
-        )
-        main_kpi_md = signed_value_md(total_main_yi, " 亿元")
-        if stale_main_quotes:
-            stale_times = [q.main_flow_updated_at for q in stale_main_quotes if q.main_flow_updated_at]
-            cutoff = min(stale_times) if stale_times else "--"
-            main_note = f"估算主力净流含缓存数据（已过期，截至 `{cutoff[:5]}`）"
 
     hs300 = benchmarks.get("HS300", {})
     sse = benchmarks.get("SSE", {})
@@ -83,19 +66,9 @@ def build_close_report_card(
     kpis = [
         ("上证 / 沪深300", idx_kpi_md),
         ("全池合计成交", f"**{total_turnover_yi:.2f} 亿元**"),
-        ("估算主力净流", main_kpi_md),
         ("盘中异动(强/单)", f"**{strong_cnt} / {warn_cnt}**"),
     ]
     elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
-
-    if main_note:
-        elements.append(
-            {
-                "tag": "markdown",
-                "content": f"注：{main_note}",
-                "text_size": "notation",
-            }
-        )
 
     # 按成交额降序排列核心宽基
     sorted_q = sorted(quotes, key=lambda x: x.amount, reverse=True)
@@ -124,23 +97,15 @@ def build_close_report_card(
             {"name": "etf", "display_name": "标的", "data_type": "text", "width": "auto"},
             {"name": "pct", "display_name": "涨跌幅", "data_type": "lark_md", "width": "auto"},
             {"name": "turnover", "display_name": "成交额(亿)", "data_type": "text", "width": "auto"},
-            {"name": "main_flow", "display_name": "主力净流", "data_type": "lark_md", "width": "auto"},
             {"name": "prem", "display_name": "相对溢价", "data_type": "lark_md", "width": "auto"},
         ]
         table_rows = []
         for q in sorted_q:
-            if q.main_net_inflow is None:
-                main_cell = color_md("不可用", "grey")
-            elif q.main_flow_status == "stale":
-                main_cell = f"{signed_value_md(q.main_net_inflow / 1e8, '亿', bold=False)}(已过期)"
-            else:
-                main_cell = signed_value_md(q.main_net_inflow / 1e8, "亿", bold=False)
             table_rows.append(
                 {
                     "etf": f"{q.name} ({q.code})",
                     "pct": signed_pct_md(q.pct_chg, bold=False),
                     "turnover": f"{q.amount / 1e8:.2f}",
-                    "main_flow": main_cell,
                     "prem": signed_pct_md(q.rel_premium_pct, bold=False),
                 }
             )

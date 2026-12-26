@@ -27,7 +27,6 @@ from app.engine.reports import (
     build_preopen_share_report_card,
     format_szse_dropped_detail,
 )
-from app.fetchers._sources import get_eastmoney_health_state
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.realtime import fetch_realtime_quotes
 from app.fetchers.shares import sync_official_shares
@@ -44,14 +43,12 @@ QUOTE_DEGRADED_ALERT_SEC: float = 300.0  # 主行情持续退化满 5 分钟触�
 class CoreHealthMonitor:
     """
     交易时段核心健康状态追踪器：
-    - 记录东财可选主力流不可用起始时间（仅用于看板/日报展示，不独立推送飞书）
     - 仅对核心监控失明故障推送盘中 HEALTH 告警（每类每交易日最多 1 次 + 恢复通知）：
       1) quote_degraded：主行情降级新浪或缺失启用标的，交易时段连续满 5 分钟
       2) baseline_insufficient：启动回填非 running 后仍有启用标的基线 < 3 日
     """
 
     tracking_date: str = ""
-    em_down_since: datetime | None = None
     quote_degraded_since: datetime | None = None
     quote_alert_date: str = ""
     quote_recovery_pending: bool = False
@@ -61,13 +58,9 @@ class CoreHealthMonitor:
     def _reset_if_new_day(self, trade_date: str) -> None:
         if trade_date != self.tracking_date:
             self.tracking_date = trade_date
-            self.em_down_since = None
             self.quote_degraded_since = None
             self.quote_recovery_pending = False
             self.baseline_recovery_pending = False
-
-    def active_em_down_since(self, trade_date: str) -> datetime | None:
-        return self.em_down_since if self.tracking_date == trade_date else None
 
     @staticmethod
     def _build_health_alert(
@@ -87,17 +80,10 @@ class CoreHealthMonitor:
             metrics=metrics,
         )
 
-    def sync_clocks(
-        self, now: datetime, *, em_is_live: bool, quote_is_degraded: bool
-    ) -> None:
+    def sync_clocks(self, now: datetime, *, quote_is_degraded: bool) -> None:
         self._reset_if_new_day(now.strftime("%Y-%m-%d"))
         if not is_trading_time(now):
             return
-        if em_is_live:
-            self.em_down_since = None
-        elif self.em_down_since is None:
-            self.em_down_since = now
-
         if not quote_is_degraded:
             self.quote_degraded_since = None
         elif self.quote_degraded_since is None:
@@ -212,40 +198,13 @@ class SentinelService:
     def _collect_degraded_items(self, now: datetime | None = None) -> list[DegradedItem]:
         """汇总全部非致命降级状态模型供内部告警判定与 API/SSE 序列化"""
         now = now or now_cn()
-        now_ts = now.timestamp()
         today_str = now.strftime("%Y-%m-%d")
         items: list[DegradedItem] = []
 
         enabled_wl = [w for w in self.get_watchlist_models() if w.enabled]
         enabled_codes = [w.code for w in enabled_wl]
 
-        # 1. eastmoney_unavailable: 东财主力流熔断冷却或当前不可用
-        em_state = get_eastmoney_health_state(now_ts)
-        has_quotes = bool(self.detector.latest_quotes)
-        em_missing_in_live = has_quotes and not self.detector.is_eastmoney_live
-        active_down_since = self._health_monitor.active_em_down_since(today_str)
-        if em_state["in_cooldown"] or em_missing_in_live or active_down_since is not None:
-            parts: list[str] = []
-            if em_state["in_cooldown"]:
-                rem_min = max(1, int(round(em_state["cooldown_remaining_sec"] / 60.0)))
-                parts.append(f"东财主力流已熔断冷却，剩余约 {rem_min} 分钟后自动探测")
-            else:
-                parts.append("东财主力流当前不可用，主力因子暂弃权")
-            if active_down_since is not None:
-                down_min = int(round(trading_elapsed_seconds(active_down_since, now) / 60.0))
-                if down_min > 0:
-                    parts.append(f"交易时段已连续不可用 {down_min} 分钟")
-            parts.append("量价与基准指数仍由腾讯主源正常驱动")
-            items.append(
-                DegradedItem(
-                    code="eastmoney_unavailable",
-                    severity="warning",
-                    label="主力流熔断中" if em_state["in_cooldown"] else "主力流不可用",
-                    detail="；".join(parts),
-                )
-            )
-
-        # 2. baseline_insufficient: 启用标的中有分时基线交易日数 < 3 天
+        # 1. baseline_insufficient: 启用标的中有分时基线交易日数 < 3 天
         if enabled_codes:
             days_map = self.db.get_minute_baseline_days_by_codes(enabled_codes, exclude_date=today_str)
             insufficient = [(c, days_map.get(c, 0)) for c in enabled_codes if days_map.get(c, 0) < 3]
@@ -345,7 +304,7 @@ class SentinelService:
         now = now or now_cn()
         quotes = [q.model_dump() for q in self.detector.latest_quotes]
         groups: dict[str, dict[str, Any]] = {}
-        group_flow_meta: dict[str, dict[str, Any]] = {}
+        group_meta: dict[str, dict[str, Any]] = {}
         for q in quotes:
             g = q["index_group"]
             entry = groups.setdefault(
@@ -358,53 +317,54 @@ class SentinelService:
                     "active_warn": 0,
                     "active_strong": 0,
                     "total_amount_yi": 0.0,
-                    "total_main_yi": 0.0,
-                    "main_flow_status": "unavailable",
-                    "main_flow_updated_at": "",
+                    "avg_rel_premium_pct": 0.0,
                     "direction_bias": "NEUTRAL",
                 },
             )
-            meta = group_flow_meta.setdefault(
-                g, {"live": 0, "stale": 0, "live_times": [], "stale_times": []}
+            meta = group_meta.setdefault(
+                g,
+                {
+                    "prem_sum": 0.0,
+                    "strong_buy": 0,
+                    "strong_sell": 0,
+                    "warn_buy": 0,
+                    "warn_sell": 0,
+                },
             )
             entry["etf_count"] += 1
             entry["total_amount_yi"] = round(entry["total_amount_yi"] + q["amount"] / 1e8, 2)
-            if q["main_net_inflow"] is not None:
-                entry["total_main_yi"] = round(
-                    float(entry["total_main_yi"] or 0.0) + float(q["main_net_inflow"]) / 1e8, 2
-                )
-                upd_at = str(q.get("main_flow_updated_at") or "")
-                if q.get("main_flow_status") == "stale":
-                    meta["stale"] += 1
-                    if upd_at:
-                        meta["stale_times"].append(upd_at)
-                else:
-                    meta["live"] += 1
-                    if upd_at:
-                        meta["live_times"].append(upd_at)
-            if q["signal_level"] == "WARN":
-                entry["active_warn"] += 1
-            elif q["signal_level"] == "STRONG":
+            meta["prem_sum"] += float(q.get("rel_premium_pct") or 0.0)
+            sig_lvl = q.get("signal_level")
+            sig_dir = q.get("signal_direction")
+            if sig_lvl == "STRONG":
                 entry["active_strong"] += 1
+                if sig_dir == "BUY":
+                    meta["strong_buy"] += 1
+                elif sig_dir == "SELL":
+                    meta["strong_sell"] += 1
+            elif sig_lvl == "WARN":
+                entry["active_warn"] += 1
+                if sig_dir == "BUY":
+                    meta["warn_buy"] += 1
+                elif sig_dir == "SELL":
+                    meta["warn_sell"] += 1
 
         for g, entry in groups.items():
-            meta = group_flow_meta[g]
-            if meta["live"] == 0 and meta["stale"] == 0:
-                entry["total_main_yi"] = None
-                entry["main_flow_status"] = "unavailable"
-                entry["main_flow_updated_at"] = ""
-                entry["direction_bias"] = "NEUTRAL"
+            meta = group_meta[g]
+            cnt = entry["etf_count"]
+            entry["avg_rel_premium_pct"] = round(meta["prem_sum"] / cnt, 2) if cnt > 0 else 0.0
+            strong_net = meta["strong_buy"] - meta["strong_sell"]
+            warn_net = meta["warn_buy"] - meta["warn_sell"]
+            if strong_net > 0:
+                entry["direction_bias"] = "BUY"
+            elif strong_net < 0:
+                entry["direction_bias"] = "SELL"
+            elif warn_net > 0:
+                entry["direction_bias"] = "BUY"
+            elif warn_net < 0:
+                entry["direction_bias"] = "SELL"
             else:
-                if meta["stale"] > 0:
-                    entry["main_flow_status"] = "stale"
-                    entry["main_flow_updated_at"] = min(meta["stale_times"]) if meta["stale_times"] else ""
-                else:
-                    entry["main_flow_status"] = "live"
-                    entry["main_flow_updated_at"] = max(meta["live_times"]) if meta["live_times"] else ""
-                if entry["total_main_yi"] > 1.0:
-                    entry["direction_bias"] = "BUY"
-                elif entry["total_main_yi"] < -1.0:
-                    entry["direction_bias"] = "SELL"
+                entry["direction_bias"] = "NEUTRAL"
 
         return {
             "now": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -529,7 +489,7 @@ class SentinelService:
         now = now or now_cn()
         wl = self.get_watchlist_models()
         quotes, benchmarks, source = await fetch_realtime_quotes(
-            wl, client=self.get_http_client(), now_ts=now.timestamp()
+            wl, client=self.get_http_client()
         )
         alerts = self.detector.process_quotes(
             quotes,
@@ -542,7 +502,6 @@ class SentinelService:
         enabled_codes = [w.code for w in wl if w.enabled]
         self._health_monitor.sync_clocks(
             now,
-            em_is_live=self.detector.is_eastmoney_live,
             quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
         )
         self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
@@ -582,7 +541,7 @@ class SentinelService:
 
             self.detector.consecutive_errors = 0
 
-            # 检查核心监控失明告警（主行情退化满 5m / 基线不足 3 日）与恢复通知；东财与份额不独立弹窗
+            # 检查核心监控失明告警（主行情退化满 5m / 基线不足 3 日）与恢复通知；份额异常不独立弹窗
             muted = self.detector.is_muted(now)
             degraded_by_code = {
                 item.code: item for item in self._collect_degraded_items(now=now)
@@ -634,7 +593,7 @@ class SentinelService:
                     direction="NEUTRAL",
                     category="SYSTEM",
                     title="⚠️ 免费行情数据源连续拉取异常",
-                    summary=f"东财/腾讯/新浪行情已连续失败 {self.detector.consecutive_errors} 次（最近错误：{e}），系统将持续自动重试。",
+                    summary=f"腾讯/新浪行情已连续失败 {self.detector.consecutive_errors} 次（最近错误：{e}），系统将持续自动重试。",
                 )
                 if self.notifier.is_configured():
                     ok, err = await self.notifier.send_alert(hl)

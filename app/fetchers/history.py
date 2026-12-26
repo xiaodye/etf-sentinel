@@ -8,8 +8,6 @@ import httpx
 from app.config import BENCHMARK_INDICES
 from app.db import Database
 from app.fetchers._sources import (
-    EM_HEADERS,
-    EM_KLINE_URL,
     SINA_KLINE_HEADERS,
     SINA_KLINE_URL,
     TENCENT_5DAY_MINUTE_URL,
@@ -17,21 +15,16 @@ from app.fetchers._sources import (
     TENCENT_HEADERS,
     TENCENT_MINUTE_URL,
     DailyKlineRow,
+    KlineBar,
     MinuteBarRow,
-    calc_pct_chg,
     managed_http_client,
+    parse_sina_kline_rows,
     parse_tencent_kline_rows,
     parse_tencent_prec,
-    record_eastmoney_failure,
-    record_eastmoney_success,
-    secid_to_market_code,
-    try_acquire_eastmoney,
 )
 from app.models import WatchlistItem
 
 logger = logging.getLogger(__name__)
-
-EM_TRENDS_URL = "https://push2.eastmoney.com/api/qt/stock/trends2/get"
 
 
 def _parse_tencent_day_minute_lines(
@@ -125,68 +118,42 @@ async def _fetch_tencent_minute_bars(
 async def fetch_5day_minute_bars(
     client: httpx.AsyncClient, item: WatchlistItem, ndays: int = 5
 ) -> list[MinuteBarRow]:
-    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线：腾讯 5 日为主源，东财 trends2 与腾讯当日为备源"""
+    """拉取单只 ETF 最近 5 个交易日的 1 分钟分时 K 线：腾讯 5 日为主源，失败退回腾讯当日"""
     try:
         tx_rows = await _fetch_tencent_5day_minute_bars(client, item, ndays=ndays)
         if tx_rows:
             return tx_rows
     except Exception as e:
-        logger.warning("Tencent 5-day minute query failed for %s: %s, trying fallback", item.code, e)
-
-    if try_acquire_eastmoney():
-        params = {
-            "secid": item.em_secid,
-            "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-            "ndays": str(ndays),
-        }
-        try:
-            resp = await client.get(EM_TRENDS_URL, params=params, headers=EM_HEADERS, timeout=10.0)
-            resp.raise_for_status()
-            data = resp.json().get("data") or {}
-            trends = data.get("trends") or []
-            rows: list[MinuteBarRow] = []
-            for line in trends:
-                parts = line.split(",")
-                if len(parts) < 7:
-                    continue
-                dt_part = parts[0].split(" ")
-                if len(dt_part) != 2:
-                    continue
-                trade_date, hhmm = dt_part[0], dt_part[1][:5]
-                if hhmm > "15:00":
-                    continue
-                rows.append(
-                    MinuteBarRow(
-                        code=item.code,
-                        trade_date=trade_date,
-                        hhmm=hhmm,
-                        open=float(parts[1]),
-                        close=float(parts[2]),
-                        high=float(parts[3]),
-                        low=float(parts[4]),
-                        volume=float(parts[5]) * 100.0,
-                        amount=float(parts[6]),
-                    )
-                )
-            if rows:
-                record_eastmoney_success()
-                return rows
-            record_eastmoney_failure()
-        except Exception as e:
-            record_eastmoney_failure()
-            logger.warning(
-                "Eastmoney trends2 failed for %s, falling back to Tencent 1-day minute: %s", item.code, e
-            )
+        logger.warning(
+            "Tencent 5-day minute query failed for %s: %s, falling back to Tencent 1-day minute",
+            item.code,
+            e,
+        )
 
     return await _fetch_tencent_minute_bars(client, item)
 
 
+def _bars_to_daily_rows(bars: list[KlineBar]) -> list[DailyKlineRow]:
+    return [
+        {
+            "trade_date": bar["time"][:10],
+            "open": bar["open"],
+            "close": bar["close"],
+            "high": bar["high"],
+            "low": bar["low"],
+            "volume": bar["volume_lots"] * 100.0,
+            "amount": round(bar["amount_wan"] * 10000.0, 2),
+            "turnover_yi": bar["amount_yi"],
+            "pct_chg": bar["pct_chg"],
+        }
+        for bar in bars
+    ]
+
+
 async def fetch_daily_klines(
-    client: httpx.AsyncClient, secid: str, limit: int = 45
+    client: httpx.AsyncClient, market_code: str, limit: int = 45
 ) -> list[DailyKlineRow]:
-    """拉取不复权日 K 线：日期、开、收、高、低、成交量、成交额、涨跌幅（腾讯主源，东财备选）"""
-    market_code = secid_to_market_code(secid)
+    """拉取不复权日 K 线：日期、开、收、高、低、成交量、成交额、涨跌幅（腾讯主源，新浪冷备）"""
     try:
         resp = await client.get(
             TENCENT_FQKLINE_URL,
@@ -201,22 +168,11 @@ async def fetch_daily_klines(
         rows = stock_data.get("day") or stock_data.get("qfqday") or []
         parsed = parse_tencent_kline_rows(rows, prec=parse_tencent_prec(stock_data))
         if parsed:
-            return [
-                {
-                    "trade_date": bar["time"][:10],
-                    "open": bar["open"],
-                    "close": bar["close"],
-                    "high": bar["high"],
-                    "low": bar["low"],
-                    "volume": bar["volume_lots"] * 100.0,
-                    "amount": round(bar["amount_wan"] * 10000.0, 2),
-                    "turnover_yi": bar["amount_yi"],
-                    "pct_chg": bar["pct_chg"],
-                }
-                for bar in parsed
-            ]
+            return _bars_to_daily_rows(parsed)
     except Exception as e:
-        logger.warning("Tencent daily klines failed for %s: %s, trying Sina fallback", secid, e)
+        logger.warning(
+            "Tencent daily klines failed for %s: %s, trying Sina fallback", market_code, e
+        )
 
     try:
         resp = await client.get(
@@ -228,89 +184,11 @@ async def fetch_daily_klines(
         resp.raise_for_status()
         raw_rows = resp.json()
         if isinstance(raw_rows, list) and raw_rows:
-            out_sina: list[DailyKlineRow] = []
-            prev_close: float | None = None
-            for row in raw_rows:
-                if not isinstance(row, dict):
-                    continue
-                td = str(row.get("day", "")).strip()[:10]
-                if not td:
-                    continue
-                try:
-                    open_p = float(row["open"])
-                    close_p = float(row["close"])
-                    high_p = float(row["high"])
-                    low_p = float(row["low"])
-                    vol_shares = float(row["volume"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                raw_amt = row.get("amount")
-                amt_yuan = 0.0
-                if raw_amt is not None:
-                    try:
-                        amt_yuan = float(raw_amt)
-                    except (TypeError, ValueError):
-                        amt_yuan = 0.0
-                if amt_yuan <= 0.0:
-                    amt_yuan = vol_shares * ((high_p + low_p + close_p) / 3.0)
-                out_sina.append(
-                    {
-                        "trade_date": td,
-                        "open": open_p,
-                        "close": close_p,
-                        "high": high_p,
-                        "low": low_p,
-                        "volume": vol_shares,
-                        "amount": round(amt_yuan, 2),
-                        "turnover_yi": round(amt_yuan / 1e8, 2),
-                        "pct_chg": calc_pct_chg(close_p, open_p, prev_close),
-                    }
-                )
-                prev_close = close_p
-            if out_sina:
-                return out_sina
+            parsed_sina = parse_sina_kline_rows(raw_rows)
+            if parsed_sina:
+                return _bars_to_daily_rows(parsed_sina)
     except Exception as e:
-        logger.warning("Sina daily klines fallback failed for %s: %s", secid, e)
-
-    if try_acquire_eastmoney():
-        params = {
-            "secid": secid,
-            "fields1": "f1,f2,f3,f4,f5,f6",
-            "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59",
-            "klt": "101",
-            "fqt": "0",
-            "lmt": str(limit),
-            "end": "20500101",
-        }
-        try:
-            resp = await client.get(EM_KLINE_URL, params=params, headers=EM_HEADERS, timeout=4.5)
-            resp.raise_for_status()
-            klines = ((resp.json().get("data") or {}).get("klines")) or []
-            out: list[DailyKlineRow] = []
-            for line in klines:
-                p = line.split(",")
-                if len(p) < 9:
-                    continue
-                out.append(
-                    {
-                        "trade_date": p[0],
-                        "open": float(p[1]),
-                        "close": float(p[2]),
-                        "high": float(p[3]),
-                        "low": float(p[4]),
-                        "volume": float(p[5]) * 100.0,
-                        "amount": float(p[6]),
-                        "turnover_yi": round(float(p[6]) / 1e8, 2),
-                        "pct_chg": float(p[8]),
-                    }
-                )
-            if out:
-                record_eastmoney_success()
-                return out
-            record_eastmoney_failure(immediate=True)
-        except Exception as e:
-            record_eastmoney_failure(immediate=True)
-            logger.warning("Eastmoney daily klines fallback failed for %s: %s", secid, e)
+        logger.warning("Sina daily klines fallback failed for %s: %s", market_code, e)
 
     return []
 
@@ -349,7 +227,7 @@ async def sync_benchmark_klines(
         for key in ("HS300", "SSE", "CSI1000", "CHINEXT"):
             b = BENCHMARK_INDICES[key]
             try:
-                klines = await fetch_daily_klines(active_client, b["secid"], limit=limit)
+                klines = await fetch_daily_klines(active_client, b["market_code"], limit=limit)
                 rows = [
                     {
                         "trade_date": k["trade_date"],

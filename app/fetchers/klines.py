@@ -10,12 +10,14 @@ import httpx
 from app.calendar_cn import is_trading_time
 from app.db import Database
 from app.fetchers._sources import (
+    SINA_KLINE_HEADERS,
+    SINA_KLINE_URL,
     TENCENT_FQKLINE_URL,
     TENCENT_HEADERS,
     TENCENT_MKLINE_URL,
     KlineBar,
-    calc_pct_chg,
     managed_http_client,
+    parse_sina_kline_rows as _parse_sina_kline_rows,
     parse_tencent_kline_rows as _parse_tencent_kline_rows,
     parse_tencent_prec,
     parse_tencent_qt_amount_yuan,
@@ -24,19 +26,7 @@ from app.models import WatchlistItem
 
 logger = logging.getLogger(__name__)
 
-SINA_KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
-SINA_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-    "Referer": "https://finance.sina.com.cn/",
-}
-
-PERIOD_TO_KLT: dict[str, str] = {
-    "5m": "5",
-    "15m": "15",
-    "60m": "60",
-    "1d": "101",
-    "1w": "102",
-}
+SUPPORTED_PERIODS: frozenset[str] = frozenset({"5m", "15m", "60m", "1d", "1w"})
 
 PERIOD_TO_TENCENT_MINUTE: dict[str, str] = {
     "5m": "m5",
@@ -59,53 +49,6 @@ PERIOD_TO_SINA_SCALE: dict[str, str] = {
 
 # 内存缓存: (code, period, limit) -> (expire_epoch, bars_list)
 _KLINE_CACHE: dict[tuple[str, str, int], tuple[float, list[KlineBar]]] = {}
-
-
-def _parse_sina_kline_rows(rows: list[dict[str, Any]]) -> list[KlineBar]:
-    """解析新浪 getKLineData JSON 数组"""
-    bars: list[KlineBar] = []
-    prev_close: float | None = None
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        raw_day = str(row.get("day", "")).strip()
-        if not raw_day:
-            continue
-        time_str = raw_day[:16] if (len(raw_day) == 19 and raw_day.endswith(":00")) else raw_day
-        try:
-            open_p = float(row["open"])
-            close_p = float(row["close"])
-            high_p = float(row["high"])
-            low_p = float(row["low"])
-            vol_shares = float(row["volume"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        vol_lots = round(vol_shares / 100.0, 2)
-        raw_amt = row.get("amount")
-        amt_yuan = 0.0
-        if raw_amt is not None:
-            try:
-                amt_yuan = float(raw_amt)
-            except (TypeError, ValueError):
-                amt_yuan = 0.0
-        if amt_yuan <= 0:
-            amt_yuan = vol_shares * ((high_p + low_p + close_p) / 3.0)
-        bars.append(
-            {
-                "time": time_str,
-                "open": open_p,
-                "close": close_p,
-                "high": high_p,
-                "low": low_p,
-                "volume_lots": vol_lots,
-                "amount_wan": round(amt_yuan / 10000.0, 1),
-                "amount_yi": round(amt_yuan / 1e8, 2),
-                "pct_chg": calc_pct_chg(close_p, open_p, prev_close),
-                "net_flow_yi": None,
-            }
-        )
-        prev_close = close_p
-    return bars
 
 
 def _patch_latest_bar_with_tencent_qt(
@@ -201,7 +144,7 @@ async def _fetch_sina_klines(
             "ma": "no",
             "datalen": str(limit),
         },
-        headers=SINA_HEADERS,
+        headers=SINA_KLINE_HEADERS,
         timeout=6.0,
     )
     resp.raise_for_status()
@@ -241,8 +184,7 @@ async def fetch_single_kline_series(
     limit: int = 160,
     share_flow_map: dict[str, float] | None = None,
 ) -> list[KlineBar]:
-    klt = PERIOD_TO_KLT.get(period)
-    if not klt:
+    if period not in SUPPORTED_PERIODS:
         raise ValueError(f"Unsupported period: {period}")
 
     cache_key = (item.code, period, limit)

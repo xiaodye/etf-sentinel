@@ -9,7 +9,6 @@ import pytest
 from app.calendar_cn import SH_TZ
 from app.db import Database
 from app.engine.reports import build_close_report_card, build_preopen_share_report_card
-from app.fetchers._sources import reset_eastmoney_cooldown
 from app.scheduler import SentinelService
 
 
@@ -24,32 +23,6 @@ def _tx_quote_body(codes_prices: list[tuple[str, str, float]], ts: str = "202612
     return "\n".join(lines).encode("gbk")
 
 
-def _em_quote_body(code: str, main_inflow: float = 50_000_000.0) -> bytes:
-    payload = {
-        "data": {
-            "diff": [
-                {
-                    "f12": code,
-                    "f14": f"ETF{code}",
-                    "f2": 4.0,
-                    "f3": 0.1,
-                    "f5": 10000,
-                    "f6": 4_000_000.0,
-                    "f15": 4.01,
-                    "f16": 3.99,
-                    "f17": 4.0,
-                    "f18": 4.0,
-                    "f62": main_inflow,
-                    "f66": main_inflow * 0.6,
-                    "f72": main_inflow * 0.4,
-                    "f184": 5.0,
-                }
-            ]
-        }
-    }
-    return json.dumps(payload).encode("utf-8")
-
-
 def _seed_3d_baselines(db: Database, codes: list[str]) -> None:
     bars = []
     for d in ("2026-12-22", "2026-12-23", "2026-12-24"):
@@ -58,70 +31,39 @@ def _seed_3d_baselines(db: Database, codes: list[str]) -> None:
     db.upsert_minute_bars(bars)
 
 
-@pytest.fixture(autouse=True)
-def _reset_em() -> None:
-    reset_eastmoney_cooldown()
-
-
 @pytest.mark.asyncio
-async def test_eastmoney_prolonged_outage_never_pushes_feishu_but_appears_in_degraded_and_close_footnote(
+async def test_healthy_tencent_poll_has_empty_degraded_items_and_zero_eastmoney_calls(
     tmp_path,
 ) -> None:
-    """Seam 1+2: Eastmoney optional source being down for hours NEVER sends intraday Feishu HEALTH alert, only degraded_items + 15:10 close footnote."""
-    feishu_hits = 0
+    """Seam 1: Healthy Tencent polling makes 0 Eastmoney/Sina calls, emits [] degraded_items, and omits close report health footnote."""
+    seen_hosts: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal feishu_hits
-        if "eastmoney" in request.url.host:
-            raise httpx.ConnectError("eastmoney down all day")
+        seen_hosts.append(request.url.host)
         if "qt.gtimg.cn" in request.url.host:
             return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.0)]))
-        if "open.feishu.cn" in request.url.host:
-            feishu_hits += 1
-            return httpx.Response(200, json={"code": 0, "data": {}})
         return httpx.Response(404)
 
-    db = Database(tmp_path / "em_silent.db")
+    db = Database(tmp_path / "healthy.db")
     db.set_config(
         "watchlist",
         [{"code": "510300", "name": "300ETF", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.5}],
     )
-    db.set_config(
-        "feishu",
-        {"app_id": "cli_a", "app_secret": "sec_a", "receive_id": "ou_a", "receive_id_type": "open_id"},
-    )
     _seed_3d_baselines(db, ["510300"])
     svc = SentinelService(db, transport=httpx.MockTransport(handler))
 
-    # Down across 3.5 trading hours (09:30 -> 10:00 -> 11:00 -> 14:30)
-    for dt in (
-        datetime(2026, 12, 25, 9, 30, 0, tzinfo=SH_TZ),
-        datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ),
-        datetime(2026, 12, 25, 11, 0, 0, tzinfo=SH_TZ),
-        datetime(2026, 12, 25, 14, 30, 0, tzinfo=SH_TZ),
-    ):
-        await svc.poll_once(now=dt)
+    await svc.poll_once(now=datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ))
 
-    # Zero intraday Feishu pushes & zero HEALTH alerts for optional Eastmoney source
-    assert feishu_hits == 0
-    assert db.get_alerts(level="HEALTH") == []
+    assert seen_hosts == ["qt.gtimg.cn"]
+    degraded = svc.build_degraded_items(now=datetime(2026, 12, 25, 10, 0, 0, tzinfo=SH_TZ))
+    assert degraded == []
 
-    # Still surfaced in degraded_items and folded into 15:10 close report footnote
-    degraded = svc.build_degraded_items(now=datetime(2026, 12, 25, 14, 30, 0, tzinfo=SH_TZ))
-    assert any(i["code"] == "eastmoney_unavailable" for i in degraded)
-    close_card_degraded = json.dumps(
+    close_card_clean = json.dumps(
         build_close_report_card(db, svc.detector.latest_quotes, {}, trade_date="2026-12-25", degraded_items=degraded),
         ensure_ascii=False,
     )
-    assert "系统健康附注" in close_card_degraded
-    assert "主力流" in close_card_degraded
-
-    # When fully healthy (degraded_items=[]), 15:10 close report omits the health footnote section
-    close_card_clean = json.dumps(
-        build_close_report_card(db, svc.detector.latest_quotes, {}, trade_date="2026-12-25", degraded_items=[]),
-        ensure_ascii=False,
-    )
     assert "系统健康附注" not in close_card_clean
+    assert "主力流" not in close_card_clean
     await svc.stop()
 
 
@@ -137,8 +79,7 @@ async def test_quote_degraded_5m_pushes_once_per_day_excludes_lunch_and_recovers
     ).encode("gbk")
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if "eastmoney" in request.url.host:
-            raise httpx.ConnectError("em down")
+        assert "eastmoney" not in request.url.host
         if "qt.gtimg.cn" in request.url.host:
             if not tx_ok[0]:
                 return httpx.Response(502)
@@ -212,8 +153,7 @@ async def test_baseline_insufficient_waits_for_backfill_respects_mute_and_recove
     feishu_messages: list[dict] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        if "eastmoney" in request.url.host:
-            raise httpx.ConnectError("em down")
+        assert "eastmoney" not in request.url.host
         if "qt.gtimg.cn" in request.url.host:
             return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.0)]))
         if "open.feishu.cn" in request.url.host:
@@ -272,13 +212,13 @@ async def test_baseline_insufficient_waits_for_backfill_respects_mute_and_recove
 async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Seam 1: All 4 degraded_items appear in /api/live, /api/health, SSE snapshot, clear when resolved; 08:45 card surfaces szse_dropped_reason."""
+    """Seam 1: All 3 core degraded_items appear in /api/live, /api/health, SSE snapshot, clear when resolved; 08:45 card surfaces szse_dropped_reason."""
     from fastapi.testclient import TestClient
 
     import app.main as main_module
 
     feishu_hits = 0
-    mode = {"em_ok": False, "tx_ok": False, "tx_complete": False}
+    mode = {"tx_ok": False, "tx_complete": False}
 
     sina_body = (
         'var hq_str_sh510300="沪深300ETF,4.000,4.000,4.010,4.020,3.990,4.009,4.010,1000000,4005000,'
@@ -288,10 +228,7 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
 
     async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal feishu_hits
-        if "eastmoney" in request.url.host:
-            if not mode["em_ok"]:
-                raise httpx.ConnectError("em unreachable")
-            return httpx.Response(200, content=_em_quote_body("510300"))
+        assert "eastmoney" not in request.url.host
         if "qt.gtimg.cn" in request.url.host:
             if not mode["tx_ok"]:
                 return httpx.Response(502)
@@ -356,7 +293,6 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     monkeypatch.setattr("app.main.now_cn", lambda: fixed_now)
 
     svc = SentinelService(test_db, transport=httpx.MockTransport(handler))
-    # Keep backfill_status="running" so baseline_insufficient doesn't push Feishu on this first poll
     svc.backfill_status = "running"
     svc.last_share_sync = {
         "szse_dropped_reason": "non_trading_day",
@@ -372,7 +308,6 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     assert sse_evt == "snapshot"
     sse_codes = {item["code"] for item in sse_payload["degraded_items"]}
     assert sse_codes == {
-        "eastmoney_unavailable",
         "baseline_insufficient",
         "quote_degraded",
         "shares_attention",
@@ -392,7 +327,7 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     preopen_card, _ = build_preopen_share_report_card(test_db, last_share_sync=svc.last_share_sync)
     assert "非交易日 2026-12-26" in json.dumps(preopen_card, ensure_ascii=False)
 
-    # Resolve all 4 conditions
+    # Resolve all 3 conditions
     _seed_3d_baselines(test_db, ["510300", "159919"])
     svc.detector.invalidate_baselines()
     test_db.upsert_daily_shares(
@@ -428,8 +363,6 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
         ]
     )
     svc.last_share_sync = {"sse_date": "2026-12-24", "szse_date": "2026-12-24"}
-    reset_eastmoney_cooldown()
-    mode["em_ok"] = True
     mode["tx_ok"] = True
     mode["tx_complete"] = True
     await svc.poll_once(now=datetime(2026, 12, 25, 10, 6, 0, tzinfo=SH_TZ))
@@ -437,39 +370,4 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     assert client.get("/api/live").json()["degraded_items"] == []
     assert client.get("/api/health").json()["degraded_items"] == []
     assert feishu_hits == 0
-    await svc.stop()
-
-
-@pytest.mark.asyncio
-async def test_eastmoney_outage_duration_clamps_after_close_and_resets_across_days(tmp_path) -> None:
-    """Regression: Outage minutes clamp at 15:00 close and never leak into overnight/weekend health checks."""
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if "eastmoney" in request.url.host:
-            raise httpx.ConnectError("em unreachable")
-        if "qt.gtimg.cn" in request.url.host:
-            return httpx.Response(200, content=_tx_quote_body([("sh510300", "510300", 4.0)]))
-        return httpx.Response(404)
-
-    db = Database(tmp_path / "after_hours.db")
-    db.set_config(
-        "watchlist",
-        [{"code": "510300", "name": "300ETF", "exchange": "SH", "index_group": "HS300", "enabled": True, "weight": 1.5}],
-    )
-    _seed_3d_baselines(db, ["510300"])
-    svc = SentinelService(db, transport=httpx.MockTransport(handler))
-
-    await svc.poll_once(now=datetime(2026, 12, 25, 14, 40, 0, tzinfo=SH_TZ))
-
-    items_after_close = {
-        i["code"]: i for i in svc.build_degraded_items(now=datetime(2026, 12, 25, 17, 0, 0, tzinfo=SH_TZ))
-    }
-    assert "eastmoney_unavailable" in items_after_close
-    assert "连续不可用 20 分钟" in items_after_close["eastmoney_unavailable"]["detail"]
-
-    items_next_day = {
-        i["code"]: i for i in svc.build_degraded_items(now=datetime(2026, 12, 26, 10, 0, 0, tzinfo=SH_TZ))
-    }
-    if "eastmoney_unavailable" in items_next_day:
-        assert "连续不可用" not in items_next_day["eastmoney_unavailable"]["detail"]
     await svc.stop()

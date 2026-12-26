@@ -44,48 +44,39 @@ export function aggregateDisplayGroups(groups: GroupSummary[]): GroupSummary[] {
   let activeStrong = 0;
   let totalAmountYi = 0;
   let weightedBenchPctSum = 0;
+  let weightedPremSum = 0;
 
-  let mainSum = 0;
-  let liveCount = 0;
-  let staleCount = 0;
-  const liveTimes: string[] = [];
-  const staleTimes: string[] = [];
+  let strongBuy = 0;
+  let strongSell = 0;
+  let warnBuy = 0;
+  let warnSell = 0;
 
   for (const g of others) {
     const cnt = Number(g.etf_count || 0);
+    const weight = Math.max(1, cnt);
+    const sCnt = Number(g.active_strong || 0);
+    const wCnt = Number(g.active_warn || 0);
     etfCount += cnt;
-    activeWarn += Number(g.active_warn || 0);
-    activeStrong += Number(g.active_strong || 0);
+    activeWarn += wCnt;
+    activeStrong += sCnt;
     totalAmountYi += Number(g.total_amount_yi || 0);
-    weightedBenchPctSum += Number(g.benchmark_pct || 0) * Math.max(1, cnt);
+    weightedBenchPctSum += Number(g.benchmark_pct || 0) * weight;
+    weightedPremSum += Number(g.avg_rel_premium_pct || 0) * weight;
 
-    if (g.total_main_yi !== null && g.total_main_yi !== undefined) {
-      mainSum += Number(g.total_main_yi);
-      if (g.main_flow_status === "stale") {
-        staleCount += 1;
-        if (g.main_flow_updated_at) staleTimes.push(g.main_flow_updated_at);
-      } else if (g.main_flow_status === "live") {
-        liveCount += 1;
-        if (g.main_flow_updated_at) liveTimes.push(g.main_flow_updated_at);
-      }
+    if (sCnt > 0) {
+      if (g.direction_bias === "BUY") strongBuy += sCnt;
+      else if (g.direction_bias === "SELL") strongSell += sCnt;
+    } else if (wCnt > 0) {
+      if (g.direction_bias === "BUY") warnBuy += wCnt;
+      else if (g.direction_bias === "SELL") warnSell += wCnt;
     }
   }
 
-  const totalMainYi = liveCount > 0 || staleCount > 0 ? Number(mainSum.toFixed(2)) : null;
-  let mainFlowStatus: GroupSummary["main_flow_status"] = "unavailable";
-  let mainFlowUpdatedAt = "";
   let directionBias: GroupSummary["direction_bias"] = "NEUTRAL";
-
-  if (totalMainYi !== null) {
-    if (staleCount > 0) {
-      mainFlowStatus = "stale";
-      mainFlowUpdatedAt = staleTimes.sort()[0] || "";
-    } else {
-      mainFlowStatus = "live";
-      mainFlowUpdatedAt = liveTimes.sort()[liveTimes.length - 1] || "";
-    }
-    if (totalMainYi > 1.0) directionBias = "BUY";
-    else if (totalMainYi < -1.0) directionBias = "SELL";
+  if (strongBuy !== strongSell) {
+    directionBias = strongBuy > strongSell ? "BUY" : "SELL";
+  } else if (warnBuy !== warnSell) {
+    directionBias = warnBuy > warnSell ? "BUY" : "SELL";
   }
 
   const otherSummary: GroupSummary = {
@@ -96,9 +87,7 @@ export function aggregateDisplayGroups(groups: GroupSummary[]): GroupSummary[] {
     active_warn: activeWarn,
     active_strong: activeStrong,
     total_amount_yi: Number(totalAmountYi.toFixed(2)),
-    total_main_yi: totalMainYi,
-    main_flow_status: mainFlowStatus,
-    main_flow_updated_at: mainFlowUpdatedAt,
+    avg_rel_premium_pct: etfCount > 0 ? Number((weightedPremSum / etfCount).toFixed(2)) : 0,
     direction_bias: directionBias,
   };
 

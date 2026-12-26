@@ -30,7 +30,6 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestCli
             pre_close=4.050,
             pct_chg=1.23,
             amount=3_400_000_000.0,
-            main_net_inflow=250_000_000.0,
             benchmark_pct=0.90,
             rel_premium_pct=0.33,
             signal_level="STRONG",
@@ -40,7 +39,7 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestCli
     test_service.detector.latest_benchmarks = {
         "HS300": {"code": "000300", "name": "沪深300", "price": 4016.95, "pct_chg": 0.90}
     }
-    test_service.detector.latest_source = "eastmoney+tencent"
+    test_service.detector.latest_source = "tencent"
     test_service.detector.last_poll_at = "2026-12-10 14:35:00"
 
     test_db.upsert_minute_bars(
@@ -112,7 +111,8 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestCli
             "codes": ["510300"],
             "title": "沪深300组强共振",
             "summary": "放量护盘",
-            "metrics": {},
+            # Simulate legacy persisted alert containing old flow_delta_5m_wan key
+            "metrics": {"flow_delta_5m_wan": 4500.0},
             "pushed": True,
             "push_error": "",
         }
@@ -130,11 +130,16 @@ def test_live_intraday_shares_and_alerts_contracts(
     client, _ = api_client
 
     live = client.get("/api/live").json()
-    assert live["source"] == "eastmoney+tencent"
+    assert live["source"] == "tencent"
     assert len(live["quotes"]) == 1
+    assert "main_net_inflow" not in live["quotes"][0]
+    assert "main_flow_status" not in live["quotes"][0]
     assert live["groups"][0]["group"] == "HS300"
     assert live["groups"][0]["active_strong"] == 1
     assert live["groups"][0]["direction_bias"] == "BUY"
+    assert live["groups"][0]["avg_rel_premium_pct"] == 0.33
+    assert "total_main_yi" not in live["groups"][0]
+    assert "main_flow_status" not in live["groups"][0]
 
     intraday = client.get("/api/intraday-batch").json()
     assert "510300" in intraday["items"]
@@ -159,12 +164,19 @@ def test_live_intraday_shares_and_alerts_contracts(
 def test_config_thresholds_watchlist_feishu_and_mute_contracts(
     api_client: tuple[TestClient, SentinelService],
 ) -> None:
-    client, _ = api_client
+    client, svc = api_client
+
+    # Simulate legacy persisted thresholds containing deprecated big_flow_5m_wan -> ignored cleanly
+    svc.db.set_config("thresholds", {"warn_vol_ratio_5m": 3.2, "big_flow_5m_wan": 3000.0})
+    legacy_th = client.get("/api/config").json()["thresholds"]
+    assert legacy_th["warn_vol_ratio_5m"] == 3.2
+    assert "big_flow_5m_wan" not in legacy_th
 
     # Thresholds hot update
     res = client.put("/api/config/thresholds", json={"warn_vol_ratio_5m": 3.6})
     assert res.status_code == 200
     assert client.get("/api/config").json()["thresholds"]["warn_vol_ratio_5m"] == 3.6
+    assert "big_flow_5m_wan" not in client.get("/api/config").json()["thresholds"]
 
     # Watchlist empty rejected (400), non-empty persisted
     empty_res = client.put("/api/config/watchlist", json=[])

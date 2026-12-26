@@ -168,7 +168,10 @@ class Database:
     def get_thresholds(self) -> dict[str, Any]:
         stored = self.get_config("thresholds", {})
         merged = dict(DEFAULT_THRESHOLDS)
-        merged.update(stored)
+        if isinstance(stored, dict):
+            for k, v in stored.items():
+                if k in DEFAULT_THRESHOLDS:
+                    merged[k] = v
         return merged
 
     def get_feishu_config(self) -> dict[str, str]:

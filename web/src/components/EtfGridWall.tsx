@@ -9,9 +9,7 @@ import type {
   RealtimeQuote,
 } from "../types/api";
 import {
-  STALE_FLOW_BADGE_CLASS,
   ashareTextClass,
-  describeQuoteMainFlow,
   describeVolRatio5m,
   fmtSigned,
   formatAlertBadge,
@@ -226,7 +224,6 @@ export function EtfGridWall({
         <div className={`grid gap-4 ${gridColsClass}`}>
           {filteredQuotes.map((q) => {
             const amtYi = (q.amount || 0) / 1e8;
-            const mf = describeQuoteMainFlow(q, 1, "");
             const vr = describeVolRatio5m(q);
             const kBars = klineMap[q.code]?.bars;
             const lastK = kBars?.length ? kBars[kBars.length - 1] : null;
@@ -350,18 +347,10 @@ export function EtfGridWall({
                     </div>
                   </div>
 
-                  <div title={mf.title || undefined}>
-                    <div className="flex items-center gap-1 text-muted">
-                      <span>全天 / 主力</span>
-                      {mf.staleLabel && (
-                        <span className={STALE_FLOW_BADGE_CLASS}>({mf.staleLabel})</span>
-                      )}
-                    </div>
+                  <div>
+                    <div className="text-muted">全天成交额</div>
                     <div className="mt-1 font-mono font-medium text-foreground">
-                      {amtYi.toFixed(1)}亿 /{" "}
-                      <span className={mf.colorCls}>
-                        {mf.text}
-                      </span>
+                      {amtYi.toFixed(2)} 亿
                     </div>
                   </div>
 
@@ -397,7 +386,6 @@ export function EtfGridWall({
                   <th className="px-3 py-2.5 text-right font-medium">5m成交(万)</th>
                   <th className="px-3 py-2.5 text-right font-medium">5m量比</th>
                   <th className="px-3 py-2.5 text-right font-medium">全天成交(亿)</th>
-                  <th className="px-3 py-2.5 text-right font-medium">主力净流(亿)</th>
                   <th className="px-3 py-2.5 text-right font-medium">五档买/卖(万)</th>
                   <th className="px-4 py-2.5 font-medium">信号状态</th>
                 </tr>
@@ -405,14 +393,13 @@ export function EtfGridWall({
               <tbody className="divide-y divide-border">
                 {filteredQuotes.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="px-4 py-8 text-center text-muted">
+                    <td colSpan={10} className="px-4 py-8 text-center text-muted">
                       暂无监控标的
                     </td>
                   </tr>
                 ) : (
                   filteredQuotes.map((q) => {
                     const amtYi = (q.amount || 0) / 1e8;
-                    const mf = describeQuoteMainFlow(q, 2, "");
                     const vr = describeVolRatio5m(q);
                     return (
                       <tr
@@ -453,17 +440,6 @@ export function EtfGridWall({
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           {amtYi.toFixed(2)}
-                        </td>
-                        <td
-                          className={`px-3 py-2.5 text-right font-mono font-medium ${mf.colorCls}`}
-                          title={mf.title || undefined}
-                        >
-                          <span>{mf.text}</span>
-                          {mf.staleLabel && (
-                            <span className={`ml-1 ${STALE_FLOW_BADGE_CLASS}`}>
-                              ({mf.staleLabel})
-                            </span>
-                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
                           <span className="text-[#dc2626] dark:text-[#e5484d]">

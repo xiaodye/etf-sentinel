@@ -147,7 +147,6 @@ async def test_intraday_single_fast_and_volume_cards_v2_schema_chart_collapse_an
             "amount_1m_wan": 980.0,
             "amount_5m_wan": 3200.0,
             "total_amount_yi": 18.5,
-            "flow_delta_5m_wan": None,
             "bid5_amount_wan": 3100.0,
             "ask5_amount_wan": 900.0,
             "trigger_time": "10:15:24",
@@ -175,7 +174,7 @@ async def test_intraday_single_fast_and_volume_cards_v2_schema_chart_collapse_an
     panels = _find_elements(card, "collapsible_panel")
     assert len(panels) == 1
     assert panels[0]["expanded"] is False
-    assert "不可用" in json.dumps(panels[0], ensure_ascii=False)
+    assert "主力" not in json.dumps(panels[0], ensure_ascii=False)
     # No double slash and points to /?code=510300
     assert _extract_button_urls(card) == ["http://100.100.1.88:8765/?code=510300"]
 

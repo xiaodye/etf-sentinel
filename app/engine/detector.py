@@ -27,7 +27,6 @@ class TickSample:
     price: float
     amount: float               # 当日累计成交额（元）
     volume: float               # 当日累计成交量（股）
-    main_inflow: float | None   # 东财实时原始主力净流入（元，缺失时为 None，绝不写入过期缓存值）
     outer_vol: float | None
     inner_vol: float | None
 
@@ -36,18 +35,8 @@ class TickSample:
 class WindowDelta:
     amount_yuan: float = 0.0
     price_pct: float = 0.0
-    main_inflow_yuan: float | None = None
     outer_inner_lots: float | None = None
     elapsed_sec: float = 0.0
-
-
-@dataclass
-class CachedMainFlow:
-    main_net_inflow: float
-    super_large_inflow: float | None
-    large_inflow: float | None
-    main_ratio_pct: float | None
-    updated_at: str
 
 
 @dataclass
@@ -99,7 +88,6 @@ class ActiveTrigger:
     amount_5m_wan: float
     rel_premium_pct: float
     pct_chg: float
-    flow_delta_5m_wan: float | None
 
     @property
     def peak_vol_ratio(self) -> float:
@@ -121,7 +109,6 @@ class ActiveTrigger:
             "amount_1m_wan": self.amount_1m_wan,
             "amount_5m_wan": self.amount_5m_wan,
             "rel_premium_pct": self.rel_premium_pct,
-            "flow_delta_5m_wan": self.flow_delta_5m_wan,
         }
 
 
@@ -149,7 +136,7 @@ class AnomalyDetector:
     """
     国家队宽基 ETF 盘中双轨异动与多标的共振检测引擎：
     - 轨道 A（极速急拉/急跌）：30s 极速窗 + 60s 确认窗，按大盘/高弹性分层斜率阈值 + 轻量化量比/低保底成交额
-    - 轨道 B（放量与共振）：1m/5m 历史同时段基线放量 + 相对指数溢价 + 主力流与五档盘口共振
+    - 轨道 B（放量与共振）：1m/5m 历史同时段基线放量 + 相对指数溢价 + 内外盘与五档盘口共振
     - 短窗优先多空分类，方向隔离冷却支持 V 型反转即时穿透，开盘前 3m/5m 独立降敏
     """
 
@@ -168,8 +155,6 @@ class AnomalyDetector:
         self._recent_fast_triggers: dict[str, ActiveTrigger] = {}
         # 冷却时间戳 key -> datetime（均按 BUY/SELL 方向隔离）
         self._cooldowns: dict[str, datetime] = {}
-        # 当日最后一次有效东财主力流缓存（跨日清空，供熔断期看板展示并标记 stale）
-        self._last_valid_main_flow: dict[str, CachedMainFlow] = {}
         # 最新状态缓存（供 Web 看板秒查）
         self.latest_quotes: list[RealtimeQuote] = []
         self.latest_benchmarks: dict[str, dict[str, Any]] = {}
@@ -177,10 +162,6 @@ class AnomalyDetector:
         self.last_poll_at: str = ""
         self.consecutive_errors: int = 0
         self.health_alert_sent: bool = False
-
-    @property
-    def is_eastmoney_live(self) -> bool:
-        return "eastmoney" in self.latest_source
 
     @property
     def is_sina_fallback(self) -> bool:
@@ -197,7 +178,6 @@ class AnomalyDetector:
             self._recent_triggers.clear()
             self._recent_fast_triggers.clear()
             self._cooldowns.clear()
-            self._last_valid_main_flow.clear()
 
     def _get_baseline_info(
         self, code: str, trade_date: str, lookback_days: int
@@ -345,10 +325,6 @@ class AnomalyDetector:
             if (ref.price > 0 and latest.price > 0)
             else 0.0
         )
-        flow_delta: float | None = None
-        if latest.main_inflow is not None and ref.main_inflow is not None:
-            flow_delta = latest.main_inflow - ref.main_inflow
-
         oi_delta: float | None = None
         if (
             latest.outer_vol is not None
@@ -361,7 +337,6 @@ class AnomalyDetector:
         return WindowDelta(
             amount_yuan=amt_delta,
             price_pct=pct_delta,
-            main_inflow_yuan=flow_delta,
             outer_inner_lots=oi_delta,
             elapsed_sec=elapsed,
         )
@@ -433,40 +408,6 @@ class AnomalyDetector:
 
         return [{"time": t, "price": points_by_time[t]} for t in sorted(points_by_time.keys())]
 
-    def _sync_main_flow_display(
-        self, q: RealtimeQuote, raw_live_main: float | None, now: datetime
-    ) -> None:
-        """更新当日有效主力流缓存或回填 stale 展示值（仅影响展示，不污染窗口差分）"""
-        if raw_live_main is not None:
-            upd_time = q.main_flow_updated_at or now.strftime("%H:%M:%S")
-            q.main_flow_status = "live"
-            q.main_flow_updated_at = upd_time
-            self._last_valid_main_flow[q.code] = CachedMainFlow(
-                main_net_inflow=raw_live_main,
-                super_large_inflow=q.super_large_inflow,
-                large_inflow=q.large_inflow,
-                main_ratio_pct=q.main_ratio_pct,
-                updated_at=upd_time,
-            )
-            return
-
-        cached = self._last_valid_main_flow.get(q.code)
-        if cached is not None:
-            q.main_net_inflow = cached.main_net_inflow
-            q.super_large_inflow = cached.super_large_inflow
-            q.large_inflow = cached.large_inflow
-            q.main_ratio_pct = cached.main_ratio_pct
-            q.main_flow_status = "stale"
-            q.main_flow_updated_at = cached.updated_at
-            return
-
-        q.main_net_inflow = None
-        q.super_large_inflow = None
-        q.large_inflow = None
-        q.main_ratio_pct = None
-        q.main_flow_status = "unavailable"
-        q.main_flow_updated_at = ""
-
     @staticmethod
     def _estimate_baseline_window(
         baseline_map: dict[str, float], now: datetime, minutes: int
@@ -492,7 +433,6 @@ class AnomalyDetector:
     def _classify_direction(
         price_delta_5m: float,
         rel_premium_pct: float,
-        flow_delta_5m_wan: float | None,
         outer_inner_delta: float | None,
         bid5_wan: float,
         ask5_wan: float,
@@ -502,12 +442,11 @@ class AnomalyDetector:
         price_delta_60s: float = 0.0,
     ) -> str:
         """
-        短窗优先的多因子投票分类器：护盘扫货/急拉 (BUY) vs 派发降温/急跌 (SELL) vs 巨量分歧 (NEUTRAL)
+        短窗优先的四因子投票分类器：护盘扫货/急拉 (BUY) vs 派发降温/急跌 (SELL) vs 巨量分歧 (NEUTRAL)
         优先采信 30s 与 60s 短窗价格动量，消除 5 分钟旧走势拖尾；缺失因子（None）自动弃权。
         """
         score = 0.0
         prem_th = float(thresholds.get("premium_threshold_pct", 0.18))
-        flow_th = float(thresholds.get("big_flow_5m_wan", 3000.0))
 
         # 1. 短窗优先价格动量（30s -> 60s -> 5m 降级）
         if abs(price_delta_30s) >= 0.12:
@@ -544,21 +483,14 @@ class AnomalyDetector:
         elif rel_premium_pct <= -prem_th:
             score -= 1.5
 
-        # 3. 东财主力资金流短时变化（不可用时弃权）
-        if flow_delta_5m_wan is not None:
-            if flow_delta_5m_wan >= flow_th * 0.5:
-                score += 1.5
-            elif flow_delta_5m_wan <= -flow_th * 0.5:
-                score -= 1.5
-
-        # 4. 腾讯内外盘主动买卖差（新浪兜底时弃权）
+        # 3. 腾讯内外盘主动买卖差（新浪兜底时弃权）
         if outer_inner_delta is not None:
             if outer_inner_delta > 5000:
                 score += 1.0
             elif outer_inner_delta < -5000:
                 score -= 1.0
 
-        # 5. 五档委买/委卖挂单失衡
+        # 4. 五档委买/委卖挂单失衡
         if bid5_wan > 0 and ask5_wan > 0:
             ratio = bid5_wan / ask5_wan
             if ratio >= 2.2 and bid5_wan >= 2000:
@@ -672,7 +604,6 @@ class AnomalyDetector:
             amount_5m_wan=q.amount_5m_wan,
             rel_premium_pct=q.rel_premium_pct,
             pct_chg=q.pct_chg,
-            flow_delta_5m_wan=q.flow_delta_5m_wan,
         )
 
     def _can_fire(self, key: str, cooldown_min: float, now: datetime) -> bool:
@@ -781,7 +712,6 @@ class AnomalyDetector:
             "amount_1m_wan": q.amount_1m_wan,
             "amount_5m_wan": q.amount_5m_wan,
             "total_amount_yi": round(q.amount / 1e8, 2),
-            "flow_delta_5m_wan": q.flow_delta_5m_wan,
             "bid5_amount_wan": q.bid5_amount_wan,
             "ask5_amount_wan": q.ask5_amount_wan,
             "trigger_time": now.strftime("%H:%M:%S"),
@@ -885,7 +815,6 @@ class AnomalyDetector:
 
         for q in quotes:
             has_valid_quote = q.price > 0 and q.amount > 0
-            raw_live_main = q.main_net_inflow if q.main_flow_status != "stale" else None
 
             if record_minute_bars and has_valid_quote:
                 self._update_minute_bar(q, trade_date, now)
@@ -900,7 +829,6 @@ class AnomalyDetector:
                         price=q.price,
                         amount=q.amount,
                         volume=q.volume,
-                        main_inflow=raw_live_main,
                         outer_vol=q.outer_vol,
                         inner_vol=q.inner_vol,
                     )
@@ -941,23 +869,15 @@ class AnomalyDetector:
             q.amount_5m_wan = round(d5m.amount_yuan / 10000.0, 1)
             q.vol_ratio_1m = round(d1m.amount_yuan / eff_base_1m, 2) if eff_base_1m > 10000 else 0.0
             q.vol_ratio_5m = round(d5m.amount_yuan / eff_base_5m, 2) if eff_base_5m > 10000 else 0.0
-            q.flow_delta_5m_wan = (
-                round(d5m.main_inflow_yuan / 10000.0, 1)
-                if d5m.main_inflow_yuan is not None
-                else None
-            )
             q.outer_inner_delta_5m = (
                 round(d5m.outer_inner_lots, 0) if d5m.outer_inner_lots is not None else None
             )
-
-            self._sync_main_flow_display(q, raw_live_main, now)
 
             pct_5m = d5m.price_pct
             direction = (
                 self._classify_direction(
                     price_delta_5m=pct_5m,
                     rel_premium_pct=q.rel_premium_pct,
-                    flow_delta_5m_wan=q.flow_delta_5m_wan,
                     outer_inner_delta=d5m.outer_inner_lots,
                     bid5_wan=q.bid5_amount_wan,
                     ask5_wan=q.ask5_amount_wan,
@@ -1248,9 +1168,6 @@ class AnomalyDetector:
                     vol_match.direction, "放量分歧"
                 )
                 tag = "极端爆量强告警" if vol_match.level == "STRONG" else "单只放量异动"
-                flow_5m_text = (
-                    f"{q.flow_delta_5m_wan:+.0f} 万" if q.flow_delta_5m_wan is not None else "不可用"
-                )
                 reason = (
                     f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
                     f"1分钟量比 {q.vol_ratio_1m}x），相对指数 {q.rel_premium_pct:+.2f}%"
@@ -1268,7 +1185,7 @@ class AnomalyDetector:
                         summary=(
                             f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
                             f"1分钟量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
-                            f"相对指数 {q.rel_premium_pct:+.2f}%），5m主力流向 {flow_5m_text}。"
+                            f"相对指数 {q.rel_premium_pct:+.2f}%）。"
                         ),
                         metrics=self._build_single_metrics(
                             q,
