@@ -9,7 +9,9 @@ import {
 } from "../src/lib/sharesTable.ts";
 import type { MissingShareWatchlistItem, ShareBreakdownRow } from "../src/types/api";
 
-function makeRow(overrides: Partial<ShareBreakdownRow> & { code: string; index_group: string }): ShareBreakdownRow {
+function makeRow(
+  overrides: Partial<ShareBreakdownRow> & { code: string; index_group: string }
+): ShareBreakdownRow {
   return {
     trade_date: "2026-12-25",
     name: `ETF-${overrides.code}`,
@@ -31,71 +33,161 @@ describe("official shares table normalization, grouping, subtotals, and tri-stat
     assert.deepEqual(DEFAULT_SHARE_SORT, {
       field: "est_net_flow_yi",
       direction: "desc",
-      isDefault: true,
     });
 
     // Clicking a non-default column goes desc -> asc -> default
     const s1 = nextShareSortState(DEFAULT_SHARE_SORT, "turnover_yi");
-    assert.deepEqual(s1, { field: "turnover_yi", direction: "desc", isDefault: false });
+    assert.deepEqual(s1, { field: "turnover_yi", direction: "desc" });
 
     const s2 = nextShareSortState(s1, "turnover_yi");
-    assert.deepEqual(s2, { field: "turnover_yi", direction: "asc", isDefault: false });
+    assert.deepEqual(s2, { field: "turnover_yi", direction: "asc" });
 
     const s3 = nextShareSortState(s2, "turnover_yi");
     assert.deepEqual(s3, DEFAULT_SHARE_SORT);
 
     // Clicking the default column immediately flips to asc, then back to default
     const d1 = nextShareSortState(DEFAULT_SHARE_SORT, "est_net_flow_yi");
-    assert.deepEqual(d1, { field: "est_net_flow_yi", direction: "asc", isDefault: false });
+    assert.deepEqual(d1, { field: "est_net_flow_yi", direction: "asc" });
 
     const d2 = nextShareSortState(d1, "est_net_flow_yi");
     assert.deepEqual(d2, DEFAULT_SHARE_SORT);
   });
 
-  it("sorts valid values by desc/asc and always sinks null, zero-price, and missing rows to the bottom", () => {
+  it("sorts all 6 sortable columns in both desc and asc while sinking null, zero-price, and missing rows", () => {
     const breakdown: ShareBreakdownRow[] = [
-      makeRow({ code: "510300", index_group: "HS300", est_net_flow_yi: -2.5, close_price: 4.1, pct_chg: -0.4, turnover_yi: 30 }),
-      makeRow({ code: "510310", index_group: "HS300", est_net_flow_yi: 12.8, close_price: 4.0, pct_chg: 1.2, turnover_yi: 18 }),
-      makeRow({ code: "510330", index_group: "HS300", est_net_flow_yi: null, delta_status: "first", close_price: 0, pct_chg: 0, turnover_yi: 0 }),
+      makeRow({
+        code: "510300",
+        index_group: "HS300",
+        total_shares_wan: 900000,
+        share_change_wan: -6000,
+        est_net_flow_yi: -2.5,
+        close_price: 4.1,
+        pct_chg: -0.4,
+        turnover_yi: 30,
+      }),
+      makeRow({
+        code: "510310",
+        index_group: "HS300",
+        total_shares_wan: 400000,
+        share_change_wan: 32000,
+        est_net_flow_yi: 12.8,
+        close_price: 4.0,
+        pct_chg: 1.2,
+        turnover_yi: 18,
+      }),
+      makeRow({
+        code: "510330",
+        index_group: "HS300",
+        total_shares_wan: 700000,
+        share_change_wan: null,
+        est_net_flow_yi: null,
+        delta_status: "first",
+        close_price: 0,
+        pct_chg: 0,
+        turnover_yi: 99,
+      }),
     ];
     const missing: MissingShareWatchlistItem[] = [
       { code: "159919", name: "沪深300ETF嘉实", exchange: "SZ", index_group: "HS300" },
     ];
     const rows = normalizeShareRows(breakdown, missing);
 
-    const descFlow = sortShareRows(rows, DEFAULT_SHARE_SORT);
+    // est_net_flow_yi desc / asc
     assert.deepEqual(
-      descFlow.map((r) => r.code),
+      sortShareRows(rows, { field: "est_net_flow_yi", direction: "desc" }).map((r) => r.code),
+      ["510310", "510300", "510330", "159919"]
+    );
+    assert.deepEqual(
+      sortShareRows(rows, { field: "est_net_flow_yi", direction: "asc" }).map((r) => r.code),
+      ["510300", "510310", "510330", "159919"]
+    );
+
+    // share_change_wan desc / asc
+    assert.deepEqual(
+      sortShareRows(rows, { field: "share_change_wan", direction: "desc" }).map((r) => r.code),
+      ["510310", "510300", "510330", "159919"]
+    );
+    assert.deepEqual(
+      sortShareRows(rows, { field: "share_change_wan", direction: "asc" }).map((r) => r.code),
+      ["510300", "510310", "510330", "159919"]
+    );
+
+    // total_shares_wan desc / asc (510330 has valid total shares; missing still sinks)
+    assert.deepEqual(
+      sortShareRows(rows, { field: "total_shares_wan", direction: "desc" }).map((r) => r.code),
+      ["510300", "510330", "510310", "159919"]
+    );
+    assert.deepEqual(
+      sortShareRows(rows, { field: "total_shares_wan", direction: "asc" }).map((r) => r.code),
+      ["510310", "510330", "510300", "159919"]
+    );
+
+    // turnover_yi desc / asc (510330 has close_price = 0 so its turnover_yi=99 is treated as invalid and sunk!)
+    assert.deepEqual(
+      sortShareRows(rows, { field: "turnover_yi", direction: "desc" }).map((r) => r.code),
+      ["510300", "510310", "510330", "159919"]
+    );
+    assert.deepEqual(
+      sortShareRows(rows, { field: "turnover_yi", direction: "asc" }).map((r) => r.code),
       ["510310", "510300", "510330", "159919"]
     );
 
-    const ascFlow = sortShareRows(rows, { field: "est_net_flow_yi", direction: "asc", isDefault: false });
+    // pct_chg desc / asc (close_price <= 0 sinks before missing)
     assert.deepEqual(
-      ascFlow.map((r) => r.code),
+      sortShareRows(rows, { field: "pct_chg", direction: "desc" }).map((r) => r.code),
+      ["510310", "510300", "510330", "159919"]
+    );
+    assert.deepEqual(
+      sortShareRows(rows, { field: "pct_chg", direction: "asc" }).map((r) => r.code),
       ["510300", "510310", "510330", "159919"]
     );
 
-    // pct_chg treats close_price <= 0 as invalid and sinks it before missing
-    const ascPct = sortShareRows(rows, { field: "pct_chg", direction: "asc", isDefault: false });
+    // code desc / asc (missing still sinks below disclosed rows)
     assert.deepEqual(
-      ascPct.map((r) => r.code),
-      ["510300", "510310", "510330", "159919"]
+      sortShareRows(rows, { field: "code", direction: "desc" }).map((r) => r.code),
+      ["510330", "510310", "510300", "159919"]
     );
-
-    // code sorting still sinks missing rows at the bottom
-    const ascCode = sortShareRows(rows, { field: "code", direction: "asc", isDefault: false });
     assert.deepEqual(
-      ascCode.map((r) => r.code),
+      sortShareRows(rows, { field: "code", direction: "asc" }).map((r) => r.code),
       ["510300", "510310", "510330", "159919"]
     );
   });
 
   it("groups into canonical 7 groups, merges missing rows into their group, and computes exact subtotals with null when all invalid", () => {
     const breakdown: ShareBreakdownRow[] = [
-      makeRow({ code: "510300", index_group: "HS300", total_shares_wan: 900000, est_net_flow_yi: 15.25, turnover_yi: 42.3, close_price: 4.0 }),
-      makeRow({ code: "510310", index_group: "HS300", total_shares_wan: 600000, est_net_flow_yi: -3.1, turnover_yi: 12.7, close_price: 3.9 }),
-      makeRow({ code: "510050", index_group: "SSE50", total_shares_wan: 500000, est_net_flow_yi: null, delta_status: "gap", turnover_yi: 0, close_price: 0 }),
-      makeRow({ code: "510180", index_group: "SSE180", total_shares_wan: 120000, est_net_flow_yi: 1.5, turnover_yi: 3.2, close_price: 3.5 }),
+      makeRow({
+        code: "510300",
+        index_group: "HS300",
+        total_shares_wan: 900000,
+        est_net_flow_yi: 15.25,
+        turnover_yi: 42.3,
+        close_price: 4.0,
+      }),
+      makeRow({
+        code: "510310",
+        index_group: "HS300",
+        total_shares_wan: 600000,
+        est_net_flow_yi: -3.1,
+        turnover_yi: 12.7,
+        close_price: 3.9,
+      }),
+      makeRow({
+        code: "510050",
+        index_group: "SSE50",
+        total_shares_wan: 500000,
+        est_net_flow_yi: null,
+        delta_status: "gap",
+        turnover_yi: 0,
+        close_price: 0,
+      }),
+      makeRow({
+        code: "510180",
+        index_group: "SSE180",
+        total_shares_wan: 120000,
+        est_net_flow_yi: 1.5,
+        turnover_yi: 3.2,
+        close_price: 3.5,
+      }),
     ];
     const missing: MissingShareWatchlistItem[] = [
       { code: "159919", name: "沪深300ETF嘉实", exchange: "SZ", index_group: "HS300" },

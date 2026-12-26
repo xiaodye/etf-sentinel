@@ -14,29 +14,23 @@ export type SortDirection = "desc" | "asc";
 export interface ShareSortState {
   field: ShareSortField;
   direction: SortDirection;
-  isDefault: boolean;
 }
 
 export const DEFAULT_SHARE_SORT: ShareSortState = {
   field: "est_net_flow_yi",
   direction: "desc",
-  isDefault: true,
 };
 
 export type NormalizedShareRow =
   | {
       kind: "present";
       code: string;
-      name: string;
-      exchange: string;
       index_group: string;
       row: ShareBreakdownRow;
     }
   | {
       kind: "missing";
       code: string;
-      name: string;
-      exchange: string;
       index_group: string;
       item: MissingShareWatchlistItem;
     };
@@ -58,16 +52,12 @@ export function normalizeShareRows(
   const presentRows: NormalizedShareRow[] = breakdown.map((row) => ({
     kind: "present",
     code: row.code,
-    name: row.name,
-    exchange: row.exchange,
     index_group: row.index_group,
     row,
   }));
   const missingRows: NormalizedShareRow[] = missingItems.map((item) => ({
     kind: "missing",
     code: item.code,
-    name: item.name,
-    exchange: item.exchange,
     index_group: item.index_group,
     item,
   }));
@@ -79,13 +69,10 @@ export function nextShareSortState(
   clickedField: ShareSortField
 ): ShareSortState {
   if (clickedField !== current.field) {
-    return { field: clickedField, direction: "desc", isDefault: false };
-  }
-  if (current.isDefault) {
-    return { field: current.field, direction: "asc", isDefault: false };
+    return { field: clickedField, direction: "desc" };
   }
   if (current.direction === "desc") {
-    return { field: current.field, direction: "asc", isDefault: false };
+    return { field: current.field, direction: "asc" };
   }
   return DEFAULT_SHARE_SORT;
 }
@@ -172,16 +159,18 @@ export function buildGroupedShareBuckets(
         continue;
       }
       presentCount += 1;
-      const r = entry.row;
-      if (Number.isFinite(r.total_shares_wan)) {
-        totalSharesWanSum += r.total_shares_wan;
+      const totalShares = getSortValue(entry, "total_shares_wan");
+      if (typeof totalShares === "number") {
+        totalSharesWanSum += totalShares;
       }
-      if (typeof r.est_net_flow_yi === "number" && Number.isFinite(r.est_net_flow_yi)) {
-        flowSum += r.est_net_flow_yi;
+      const netFlow = getSortValue(entry, "est_net_flow_yi");
+      if (typeof netFlow === "number") {
+        flowSum += netFlow;
         validFlowCount += 1;
       }
-      if (r.close_price > 0 && Number.isFinite(r.turnover_yi)) {
-        turnoverSum += r.turnover_yi;
+      const turnover = getSortValue(entry, "turnover_yi");
+      if (typeof turnover === "number") {
+        turnoverSum += turnover;
         validTurnoverCount += 1;
       }
     }
