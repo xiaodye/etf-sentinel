@@ -241,7 +241,12 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
             {latestDay &&
             latestDay.intraday_est_flow_yi !== null &&
             latestDay.intraday_est_flow_yi !== undefined
-              ? `盘中估算 ${fmtSigned(latestDay.intraday_est_flow_yi, 2, "亿")} · 差值 ${fmtSigned(latestDay.flow_est_diff_yi ?? 0, 2, "亿")}（${latestDay.flow_direction_match ? "方向一致" : "方向偏离"}）`
+              ? latestDay.flow_est_diff_yi !== null &&
+                latestDay.flow_est_diff_yi !== undefined &&
+                latestDay.flow_direction_match !== null &&
+                latestDay.flow_direction_match !== undefined
+                ? `盘中估算 ${fmtSigned(latestDay.intraday_est_flow_yi, 2, "亿")} · 差值 ${fmtSigned(latestDay.flow_est_diff_yi, 2, "亿")}（${latestDay.flow_direction_match ? "方向一致" : "方向偏离"}）`
+                : `盘中估算 ${fmtSigned(latestDay.intraday_est_flow_yi, 2, "亿")}（官方待实锤）`
               : missingLatest.length > 0
                 ? missingSummaryText
                 : "红净申购（护盘）· 绿净赎回（派发）"}

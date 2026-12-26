@@ -137,6 +137,36 @@ class IntradayFlowTracker:
     total_minutes: int = 0
     partial: bool = False
 
+    def record_bar(self, acc: MinuteBarAccumulator) -> None:
+        if acc.flow_closed:
+            return
+        self.total_minutes += 1
+        if acc.had_missing_oi:
+            self.partial = True
+        else:
+            bar_flow = acc.estimate_flow_yi()
+            self.closed_flow_yi = round(self.closed_flow_yi + bar_flow, 4)
+            if (acc.bar_outer + acc.bar_inner) > 0:
+                self.valid_minutes += 1
+        acc.flow_closed = True
+
+    def snapshot(self, acc: MinuteBarAccumulator | None) -> tuple[float, int, int, bool]:
+        live_flow = (
+            0.0
+            if (acc is None or acc.flow_closed or acc.had_missing_oi)
+            else acc.estimate_flow_yi()
+        )
+        valid_mins = self.valid_minutes
+        total_mins = self.total_minutes
+        partial = self.partial
+        if acc is not None and not acc.flow_closed:
+            total_mins += 1
+            if acc.had_missing_oi:
+                partial = True
+            elif (acc.bar_outer + acc.bar_inner) > 0:
+                valid_mins += 1
+        return round(self.closed_flow_yi + live_flow, 2), valid_mins, total_mins, partial
+
 
 @dataclass
 class ActiveTrigger:
@@ -341,25 +371,12 @@ class AnomalyDetector:
             acc.flushed_amount = acc.last_amount
 
     def _finalize_bar_flow(self, code: str, acc: MinuteBarAccumulator) -> None:
-        if acc.flow_closed:
-            return
-        tracker = self._flow_trackers.setdefault(code, IntradayFlowTracker())
-        tracker.total_minutes += 1
-        if acc.had_missing_oi:
-            tracker.partial = True
-        else:
-            bar_flow = acc.estimate_flow_yi()
-            tracker.closed_flow_yi = round(tracker.closed_flow_yi + bar_flow, 4)
-            if (acc.bar_outer + acc.bar_inner) > 0:
-                tracker.valid_minutes += 1
-        acc.flow_closed = True
+        self._flow_trackers.setdefault(code, IntradayFlowTracker()).record_bar(acc)
 
     def _current_est_flow_yi(self, code: str) -> float:
-        tracker = self._flow_trackers.get(code)
-        acc = self._minute_acc.get(code)
-        base = tracker.closed_flow_yi if tracker else 0.0
-        live = 0.0 if (acc is None or acc.flow_closed or acc.had_missing_oi) else acc.estimate_flow_yi()
-        return round(base + live, 2)
+        tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
+        est_yi, _, _, _ = tracker.snapshot(self._minute_acc.get(code))
+        return est_yi
 
     def persist_intraday_flow_estimates(self, trade_date: str | None = None) -> int:
         """将当日各标的最终盘中估算净流持久化至 daily_intraday_flow_estimates"""
@@ -372,17 +389,9 @@ class AnomalyDetector:
         rows: list[dict[str, Any]] = []
         for code in codes:
             tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
-            acc = self._minute_acc.get(code)
-            est_yi = self._current_est_flow_yi(code)
-            valid_mins = tracker.valid_minutes
-            total_mins = tracker.total_minutes
-            partial = tracker.partial
-            if acc is not None and not acc.flow_closed:
-                total_mins += 1
-                if acc.had_missing_oi:
-                    partial = True
-                elif (acc.bar_outer + acc.bar_inner) > 0:
-                    valid_mins += 1
+            est_yi, valid_mins, total_mins, partial = tracker.snapshot(
+                self._minute_acc.get(code)
+            )
             rows.append(
                 {
                     "trade_date": td,
@@ -934,6 +943,10 @@ class AnomalyDetector:
             self._mark_track_single_cooldown(
                 track_single_prefix, t.code, direction, now, include_strong=True
             )
+            # 刷新共振成员的实时盘中估算净流，避免 180s 聚合窗早期触发样本滞后
+            live_flow = self._current_est_flow_yi(t.code)
+            if live_flow != 0.0 or t.code in self._flow_trackers or t.code in self._minute_acc:
+                t.est_intraday_net_flow_yi = live_flow
         metrics = self._build_resonance_metrics(trigs, signal_track=signal_track, groups=groups)
         if extra_metrics:
             metrics.update(extra_metrics)

@@ -109,10 +109,16 @@ export function ChartDetailModal({
       title: patLabel ? `行为形态：${patLabel} · 60s/5m 归一化主动买卖净占比` : "60s/5m 归一化主动买卖净占比",
     },
     {
-      label: "盘中估算净流(估) / 成交",
+      label: "盘中估算净流(估)",
       val: `${fmtSigned(quote.est_intraday_net_flow_yi ?? 0, 2, "亿")} / ${amtYi.toFixed(1)}亿`,
       cls: ashareTextClass(quote.est_intraday_net_flow_yi),
-      title: `盘中主动流+IOPV修正估算口径；五档买 ${quote.bid5_amount_wan.toFixed(0)}万 / 卖 ${quote.ask5_amount_wan.toFixed(0)}万`,
+      title: "盘中主动流 + 真IOPV 修正估算口径 / 全天累计成交额",
+    },
+    {
+      label: "五档委买 / 委卖",
+      val: `${quote.bid5_amount_wan.toFixed(0)}万 / ${quote.ask5_amount_wan.toFixed(0)}万`,
+      cls: "",
+      title: `全天累计成交 ${amtYi.toFixed(2)} 亿元`,
     },
   ];
 
@@ -158,7 +164,7 @@ export function ChartDetailModal({
           </Modal.Header>
 
           <Modal.Body className="space-y-4 p-6">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               {stats.map((s) => (
                 <div
                   key={s.label}

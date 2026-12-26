@@ -297,3 +297,25 @@ def test_t12_reconciliation_api_and_close_preopen_cards_v2(
     assert live["est_flow_partial"] is False
     assert live["groups"][0]["est_intraday_net_flow_yi"] == pytest.approx(38.5)
     assert live["quotes"][0]["est_intraday_net_flow_yi"] == pytest.approx(38.5)
+
+
+def test_prem_weight_branches_and_reconciliation_flat_band() -> None:
+    """Cover CAP_PRESSURE (0.4), flat-zone (0.5), ordinary reverse divergence (0.2), and ±5亿 flat direction match."""
+    from app.engine.scoring import compute_flow_reconciliation, compute_minute_est_net_flow_yi
+
+    # 1.0亿, ofi = +0.50 (outer 75, inner 25):
+    # Flat premium (|prem| < 0.05%) -> weight 0.5 -> +0.25亿
+    assert compute_minute_est_net_flow_yi(1e8, 75, 25, 0.02, None) == pytest.approx(0.25)
+    # Ordinary reverse divergence (ofi +0.50, prem -0.10%, no CAP_PRESSURE) -> weight 0.2 -> +0.10亿
+    assert compute_minute_est_net_flow_yi(1e8, 75, 25, -0.10, None) == pytest.approx(0.10)
+    # CAP_PRESSURE with positive OFI (+0.50) -> sell direction (-0.50) * weight 0.4 -> -0.20亿
+    assert compute_minute_est_net_flow_yi(1e8, 75, 25, -0.06, "CAP_PRESSURE") == pytest.approx(-0.20)
+
+    # Reconciliation: both within ±5亿 flat band counts as direction match even if opposite tiny signs
+    diff_flat, match_flat = compute_flow_reconciliation(-1.5, 2.0)
+    assert diff_flat == pytest.approx(3.5)
+    assert match_flat is True
+    # Opposite signs outside ±5亿 band -> direction mismatch
+    diff_mis, match_mis = compute_flow_reconciliation(-12.0, 15.0)
+    assert diff_mis == pytest.approx(27.0)
+    assert match_mis is False

@@ -42,6 +42,22 @@ def format_szse_dropped_detail(last_share_sync: dict[str, Any] | None) -> str:
     return label
 
 
+def _summarize_intraday_est_rows(
+    rows: list[dict[str, Any]],
+    enabled_codes: set[str],
+    official_yi: float | None,
+) -> tuple[float | None, float | None, bool | None, bool]:
+    filtered = [r for r in rows if not enabled_codes or r["code"] in enabled_codes]
+    if not filtered:
+        return None, None, None, False
+    est_sum = round(
+        sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in filtered), 2
+    )
+    partial = any(bool(r.get("partial")) for r in filtered)
+    diff_yi, dir_match = compute_flow_reconciliation(est_sum, official_yi)
+    return est_sum, diff_yi, dir_match, partial
+
+
 def build_close_report_card(
     db: Database,
     quotes: list[RealtimeQuote],
@@ -248,15 +264,12 @@ def build_preopen_share_report_card(
         elements.append({"tag": "markdown", "content": "\n".join(notice_lines)})
 
     # 昨日盘中估算净流 vs 交易所官方实锤偏差对照（无估算历史日优雅省略）
-    est_rows = db.get_intraday_flow_estimates_by_date(trade_date)
-    if enabled_codes:
-        est_rows = [r for r in est_rows if r["code"] in enabled_codes]
-    if est_rows and ok_rows:
-        intraday_est_yi = round(
-            sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in est_rows), 2
-        )
-        est_partial = any(bool(r.get("partial")) for r in est_rows)
-        diff_yi, dir_match = compute_flow_reconciliation(intraday_est_yi, total_net_yi)
+    intraday_est_yi, diff_yi, dir_match, est_partial = _summarize_intraday_est_rows(
+        db.get_intraday_flow_estimates_by_date(trade_date),
+        enabled_codes,
+        total_net_yi if ok_rows else None,
+    )
+    if intraday_est_yi is not None and ok_rows:
         match_text = (
             color_md("**方向一致**", "red" if total_net_yi >= 0 else "green")
             if dir_match
@@ -483,23 +496,14 @@ def build_shares_history_payload(
         cum = round(cum + day_cum_delta.get(k, 0.0), 2)
         d_item["cumulative_flow_yi"] = cum
 
-        est_rows_day = intraday_est_by_date.get(k) or []
-        if enabled_codes:
-            est_rows_day = [r for r in est_rows_day if r["code"] in enabled_codes]
-        if est_rows_day:
-            est_sum = round(
-                sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in est_rows_day), 2
-            )
-            diff_yi, dir_match = compute_flow_reconciliation(
-                est_sum, d_item["total_net_flow_yi"]
-            )
-            d_item["intraday_est_flow_yi"] = est_sum
-            d_item["flow_est_diff_yi"] = diff_yi
-            d_item["flow_direction_match"] = dir_match
-        else:
-            d_item["intraday_est_flow_yi"] = None
-            d_item["flow_est_diff_yi"] = None
-            d_item["flow_direction_match"] = None
+        est_sum, diff_yi, dir_match, _ = _summarize_intraday_est_rows(
+            intraday_est_by_date.get(k) or [],
+            enabled_codes,
+            d_item["total_net_flow_yi"],
+        )
+        d_item["intraday_est_flow_yi"] = est_sum
+        d_item["flow_est_diff_yi"] = diff_yi
+        d_item["flow_direction_match"] = dir_match
 
         daily.append(d_item)
 
