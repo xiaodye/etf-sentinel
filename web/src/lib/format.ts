@@ -129,10 +129,10 @@ export function describeVolRatio5m(
 export function formatAlertBadge(level: string, dir: string): string {
   if (level === "HEALTH") return "系统健康";
   if (level === "STRONG") {
-    return dir === "SELL" ? "强共振 · 派发" : dir === "BUY" ? "强共振 · 护盘" : "强共振 · 分歧";
+    return dir === "SELL" ? "强异动 · 急跌" : dir === "BUY" ? "强异动 · 急拉" : "强异动 · 分歧";
   }
   if (level === "WARN") {
-    return dir === "SELL" ? "单只异动 · 偏卖" : dir === "BUY" ? "单只异动 · 偏买" : "单只异动";
+    return dir === "SELL" ? "极速雷达 · 跳水" : dir === "BUY" ? "极速雷达 · 急拉" : "单只异动";
   }
   return "平稳";
 }

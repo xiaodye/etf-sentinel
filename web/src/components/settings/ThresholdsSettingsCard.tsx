@@ -15,12 +15,18 @@ interface NumericFieldSpec {
   step?: string;
 }
 
+interface SwitchFieldSpec {
+  key: BooleanThresholdKey;
+  label: string;
+}
+
 interface ThresholdSectionSpec {
   id: string;
   title: string;
   hint: string;
   icon: ReactNode;
   fields: NumericFieldSpec[];
+  switches?: SwitchFieldSpec[];
 }
 
 const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
@@ -46,6 +52,10 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
       { key: "cross_group_resonance_count", label: "跨指数共振只数", step: "1" },
       { key: "baseline_days", label: "中位数基线天数 (5-30)", step: "1" },
     ],
+    switches: [
+      { key: "enable_nt_strong_push", label: "推送国家队强指纹 / 共振（默认开启）" },
+      { key: "enable_nt_warn_push", label: "推送单只国家队线索（默认静默）" },
+    ],
   },
   {
     id: "fast",
@@ -61,6 +71,10 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
       { key: "fast_min_amount_30s_wan", label: "30s 保底成交额 (万)", step: "50" },
       { key: "fast_min_amount_1m_wan", label: "1m 保底成交额 (万)", step: "100" },
       { key: "fast_resonance_window_sec", label: "极速共振聚合窗 (秒)", step: "5" },
+    ],
+    switches: [
+      { key: "enable_radar_resonance_push", label: "推送多只同步极速雷达（默认开启）" },
+      { key: "enable_radar_single_push", label: "推送单只极速急拉/跳水（默认静默）" },
     ],
   },
   {
@@ -80,11 +94,7 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
   },
 ];
 
-const SWITCH_FIELDS: Array<{ key: BooleanThresholdKey; label: string }> = [
-  { key: "enable_nt_strong_push", label: "轨道1：推送国家队强指纹 / 共振（默认开启）" },
-  { key: "enable_nt_warn_push", label: "轨道1：推送单只国家队线索（默认静默）" },
-  { key: "enable_radar_resonance_push", label: "轨道2：推送多只同步极速雷达（默认开启）" },
-  { key: "enable_radar_single_push", label: "轨道2：推送单只极速急拉/跳水（默认静默）" },
+const REPORT_SWITCH_FIELDS: SwitchFieldSpec[] = [
   { key: "enable_close_report", label: "15:10 收盘量价快报" },
   { key: "enable_preopen_share_report", label: "08:45 官方份额实锤" },
 ];
@@ -177,6 +187,27 @@ export function ThresholdsSettingsCard({
                 </div>
               ))}
             </div>
+            {sec.switches && sec.switches.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 rounded-lg border border-border/70 bg-surface-secondary/40 px-3 py-2.5 sm:grid-cols-2">
+                {sec.switches.map((sf) => (
+                  <Switch
+                    key={sf.key}
+                    size="sm"
+                    isSelected={Boolean(thresholds[sf.key])}
+                    onChange={(checked) =>
+                      setThresholds((prev) => ({ ...prev, [sf.key]: checked }))
+                    }
+                  >
+                    <Switch.Content className="flex flex-row items-center gap-2.5">
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                      <Label className="text-xs font-normal text-foreground">{sf.label}</Label>
+                    </Switch.Content>
+                  </Switch>
+                ))}
+              </div>
+            )}
           </div>
         ))}
 
@@ -185,10 +216,10 @@ export function ThresholdsSettingsCard({
         <div className="space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
             <BellRing className="h-3.5 w-3.5 stroke-[1.75] text-foreground" />
-            <span>飞书推送开关</span>
+            <span>每日定时报告推送开关</span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {SWITCH_FIELDS.map((sf) => (
+            {REPORT_SWITCH_FIELDS.map((sf) => (
               <Switch
                 key={sf.key}
                 size="sm"

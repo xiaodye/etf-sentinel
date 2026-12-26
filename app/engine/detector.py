@@ -535,14 +535,15 @@ class AnomalyDetector:
         fast_vol_ratio = float(thresholds.get("fast_vol_ratio", 2.0))
         fast_min_30s = float(thresholds.get("fast_min_amount_30s_wan", 300.0))
         fast_min_1m = float(thresholds.get("fast_min_amount_1m_wan", 500.0))
-        # 流动性自适应成交保底：防止高流动性主龙头因固定 300 万噪点误触极速雷达
+        # 流动性自适应成交保底：防止高流动性主龙头因固定 300 万噪点误触极速雷达；
+        # 12s–19s 期间 eff_base_1m 尚未就绪（为 0），此时只采信 30s 自适应门槛避免绕过
         adaptive_floor_30s = max(fast_min_30s, (eff_base_30s / 10000.0) * 0.8)
         adaptive_floor_1m = max(fast_min_1m, (eff_base_1m / 10000.0) * 0.8)
-        has_floor_amt = (
-            (q.amount_30s_wan >= adaptive_floor_30s)
-            or (q.amount_1m_wan >= adaptive_floor_1m)
+        has_floor_30s = q.amount_30s_wan >= adaptive_floor_30s
+        has_floor_1m = (eff_base_1m > 0 or eff_base_30s <= 0) and (
+            q.amount_1m_wan >= adaptive_floor_1m
         )
-        if not has_floor_amt:
+        if not (has_floor_30s or has_floor_1m):
             return None
 
         short_vol_ratio = max(q.vol_ratio_30s, q.vol_ratio_1m)
@@ -699,8 +700,17 @@ class AnomalyDetector:
         return "SENTIMENT_PULSE"
 
     def _build_futures_ref(self, groups: list[str]) -> dict[str, Any] | None:
-        """提取涉及分组对应的主力股指期货 60s 表现与基差变化参考"""
-        for g in groups:
+        """提取涉及分组对应的主力股指期货 60s 表现与基差变化参考（优先选择期指主导或现货主导驱动组）"""
+        priority_order = {"FUTURES_LED": 0, "ETF_LED": 1, "SYNC": 2, "UNAVAILABLE": 3}
+        ranked = sorted(
+            groups,
+            key=lambda g: (
+                priority_order.get(self.latest_group_causality.get(g, "UNAVAILABLE"), 3),
+                0 if g == "HS300" else 1,
+                g,
+            ),
+        )
+        for g in ranked:
             cfg = INDEX_FUTURES_MAP.get(g)
             if not cfg:
                 continue
@@ -716,6 +726,28 @@ class AnomalyDetector:
                     "delta_basis_60s": fq.delta_basis_60s,
                 }
         return None
+
+    def _build_radar_context(
+        self,
+        codes: list[str],
+        groups: list[str],
+        direction: str,
+        now: datetime,
+        quote_map: dict[str, RealtimeQuote],
+    ) -> tuple[str, dict[str, Any]]:
+        """统一构建轨道 2 雷达归因标签、期现因果状态与对应期指参考"""
+        attr = self._resolve_radar_attribution(codes, groups, direction, now, quote_map)
+        attr_cn = attribution_label(attr)
+        fut_ref = self._build_futures_ref(groups)
+        causal_group = (fut_ref or {}).get("index_group") or (groups[0] if groups else "")
+        causality = self.latest_group_causality.get(str(causal_group), "UNAVAILABLE")
+        extra: dict[str, Any] = {
+            "attribution": attr,
+            "futures_causality": causality,
+        }
+        if fut_ref is not None:
+            extra["futures_ref"] = fut_ref
+        return attr_cn, extra
 
     def _try_emit_resonance(
         self,
@@ -1360,14 +1392,9 @@ class AnomalyDetector:
                 groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
                     dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
-                    attr = self._resolve_radar_attribution(
+                    attr_cn, extra_m = self._build_radar_context(
                         [t.code for t in trigs], groups, direction, now, quote_map
                     )
-                    attr_cn = attribution_label(attr)
-                    fut_ref = self._build_futures_ref(groups)
-                    extra_m: dict[str, Any] = {"attribution": attr}
-                    if fut_ref is not None:
-                        extra_m["futures_ref"] = fut_ref
                     al = self._try_emit_resonance(
                         cd_key=f"RADAR:CROSS:{direction}",
                         extra_cd_keys=[f"RADAR:GROUP:{g}:{direction}" for g in groups],
@@ -1405,17 +1432,9 @@ class AnomalyDetector:
             for (grp, direction), trigs in fast_by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
                     dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
-                    attr = self._resolve_radar_attribution(
+                    attr_cn, extra_m = self._build_radar_context(
                         [t.code for t in trigs], [grp], direction, now, quote_map
                     )
-                    attr_cn = attribution_label(attr)
-                    fut_ref = self._build_futures_ref([grp])
-                    extra_m = {
-                        "attribution": attr,
-                        "futures_causality": self.latest_group_causality.get(grp, "UNAVAILABLE"),
-                    }
-                    if fut_ref is not None:
-                        extra_m["futures_ref"] = fut_ref
                     names_str = " / ".join(f"{t.name}({t.pct_30s:+.2f}%)" for t in trigs)
                     al = self._try_emit_resonance(
                         cd_key=f"RADAR:GROUP:{grp}:{direction}",
@@ -1541,11 +1560,9 @@ class AnomalyDetector:
                 include_strong=(match.level == "STRONG"),
             )
 
-            attr = self._resolve_radar_attribution(
+            attr_cn, radar_ctx = self._build_radar_context(
                 [q.code], [q.index_group], match.direction, now, quote_map
             )
-            attr_cn = attribution_label(attr)
-            fut_ref = self._build_futures_ref([q.index_group])
             action_cn = "极速急拉" if match.direction == "BUY" else "极速跳水"
             win_cn = "30秒" if match.trigger_window == "30s" else "60秒"
             tag = f"{win_cn}{action_cn}"
@@ -1556,10 +1573,8 @@ class AnomalyDetector:
                 "slope_ratio": match.slope_ratio,
                 "short_vol_ratio": match.short_vol_ratio,
                 "no_baseline": match.no_baseline,
-                "attribution": attr,
+                **radar_ctx,
             }
-            if fut_ref is not None:
-                extra_fast["futures_ref"] = fut_ref
             new_alerts.append(
                 AlertRecord(
                     ts=now.strftime("%Y-%m-%d %H:%M:%S"),

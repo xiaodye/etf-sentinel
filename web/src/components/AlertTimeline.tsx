@@ -67,14 +67,11 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
     let list = data?.alerts || [];
     if (trackFilter === "nt") {
       list = list.filter(
-        (a) =>
-          a.category === "SINGLE" ||
-          a.category === "GROUP_RESONANCE" ||
-          a.category === "CROSS_RESONANCE"
+        (a) => describeAlertCategory(a.category, a.direction, a.metrics).track === "volume"
       );
     } else if (trackFilter === "radar") {
       list = list.filter(
-        (a) => a.category === "FAST_SINGLE" || a.category === "FAST_RESONANCE"
+        (a) => describeAlertCategory(a.category, a.direction, a.metrics).track === "fast"
       );
     }
     if (patternFilter !== "ALL") {
