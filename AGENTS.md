@@ -1,15 +1,27 @@
 ## Git workflow
 
-Start every code change on a new branch off up-to-date `main`, open a pull request to `main`, and merge through the PR. Never edit or commit directly on `main`.
+Start every change on a new branch off up-to-date `main`, open a pull request to `main`, and merge through the PR. Never edit or commit directly on `main` — every push to `main` automatically deploys to the Mac Mini production container via `.github/workflows/ci-cd.yml`.
 
-PR 描述必须使用中文，并清晰写明：**改了什么**、**为什么改**以及**怎么验证**。
+- **Chinese PR description**: Write every PR body in Chinese with three explicit sections: **改了什么**, **为什么改**, and **怎么验证**.
+- **Local scratch isolation**: `.scratch/` is intentionally absent from `.gitignore` and stays untracked locally; stage tracked paths explicitly (e.g. `git add app/ tests/ web/`) instead of `git add -A`.
 
-## Agent skills
+## Verification
 
-### Issue tracker
+Before opening or updating a PR, pass the same gates CI runs:
 
-Local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+- **Backend**: `uv run pytest -q` (always run via `uv`).
+- **Frontend** (required whenever `web/` or `/api/*` / SSE contracts change): `cd web && pnpm run build` (runs Vite client/SSR build and `tsc --noEmit`). Keep `app/static_dist/` gitignored; Docker builds it automatically, or run `pnpm run build:sync` for local single-port testing.
 
-### Domain docs
+## Domain & architecture invariants
 
-Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+- **Dual-track decoupling**: Keep Track 1 (national-team fingerprint, `NT:` cooldowns) and Track 2 (fast price-spike radar, `RADAR:` cooldowns) isolated in semantics, cooldown keys, and the 4 independent Feishu push switches.
+- **Quote source & degradation semantics**: Tencent is the primary real-time ETF source (real IOPV, VWAP, outer/inner volume); Sina is the cold backup (`index_proxy` fallback, missing outer/inner volume). When outer/inner volume is absent, record `0` for that minute's flow estimate and set `est_flow_partial = True` instead of guessing direction.
+- **Auxiliary futures isolation**: Sina index-futures polling (`IF0`/`IH0`/`IC0`/`IM0`) runs on independent short timeouts; failures degrade to info-level `futures_unavailable` and leave primary ETF polling and `HEALTH` alerts unaffected.
+- **Non-destructive SQLite upgrades**: Production state lives in `data/sentinel.db` on the Mac Mini. Add schema columns/tables idempotently and migrate legacy watchlist or config rows in place while preserving user overrides.
+- **A-share conventions**: Red = inflow/up (`BUY`), green = outflow/down (`SELL`), timezone `Asia/Shanghai` (`app/calendar_cn.py` governs trading sessions), and all user-facing UI and Feishu Card 2.0 copy is in Chinese.
+
+## Context pointers
+
+- **Issue tracker** (local markdown files under `.scratch/<feature-slug>/`): read `docs/agents/issue-tracker.md` when creating, fetching, updating, or wayfinding specs and numbered tickets.
+- **Domain docs** (single-context layout: `GLOSSARY.md` and `docs/adr/` at repo root): read `docs/agents/domain.md` when exploring domain vocabulary, naming concepts, or checking/reopening ADRs.
+- **Deployment & Mac Mini ops**: read `docs/03-CI-CD自动部署配置指南.md` and `docs/03-部署与使用运维手册.md` when changing CI/CD, Docker, or `scripts/deploy-mac-mini.sh`.
