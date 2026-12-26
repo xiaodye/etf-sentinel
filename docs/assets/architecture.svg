@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="ETF Sentinel V2 System Architecture">
+  <defs>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 700; fill: #f1f5f9; }
+      .subtitle { font-size: 12px; fill: #94a3b8; }
+      .sec-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; fill: #94a3b8; }
+      .card-title { font-size: 14px; font-weight: 700; fill: #f8fafc; }
+      .card-sub { font-size: 11.5px; fill: #94a3b8; }
+      .pill-text { font-size: 10.5px; font-weight: 600; }
+      .edge-label { font-size: 10.5px; fill: #94a3b8; font-weight: 500; }
+    </style>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0e14"/>
+      <stop offset="100%" stop-color="#111622"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ef4444"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1160" height="660" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Subtle Grid Dots -->
+  <g fill="#1e293b" opacity="0.55">
+    <circle cx="30" cy="30" r="1"/><circle cx="1130" cy="30" r="1"/>
+    <circle cx="30" cy="630" r="1"/><circle cx="1130" cy="630" r="1"/>
+  </g>
+
+  <!-- Header -->
+  <text x="32" y="42" class="font title">ETF Sentinel · 系统技术架构（V2）</text>
+  <text x="32" y="62" class="font subtitle">零成本单容器自托管 · 一主一备行情源 + 独立期指隔离 · 双轨检测引擎 · SSE 实时推送 + 飞书 Card 2.0 + 盘后官方份额实锤</text>
+  <rect x="935" y="24" width="193" height="28" rx="14" fill="#172033" stroke="#2563eb" stroke-width="1"/>
+  <circle cx="953" cy="38" r="4" fill="#22c55e"/>
+  <text x="965" y="42" class="mono pill-text" fill="#93c5fd">Docker Single Container</text>
+
+  <!-- Column 1: External Data Sources -->
+  <rect x="28" y="88" width="248" height="544" rx="12" fill="#101520" stroke="#1e293b" stroke-width="1"/>
+  <text x="44" y="112" class="font sec-label">01 · 免费公开数据源</text>
+
+  <!-- Source Card 1: Tencent Primary -->
+  <rect x="44" y="128" width="216" height="122" rx="10" fill="#151c2c" stroke="#2563eb" stroke-width="1.2"/>
+  <rect x="44" y="128" width="216" height="4" rx="2" fill="#3b82f6"/>
+  <text x="58" y="154" class="font card-title">腾讯行情（主源 · 3s）</text>
+  <text x="58" y="175" class="font card-sub">• 24 只宽基 ETF + 11 基准指数</text>
+  <text x="58" y="194" class="font card-sub">• 真 IOPV / 折溢价 / VWAP</text>
+  <text x="58" y="213" class="font card-sub">• 五档挂单 + 外/内盘主动成交</text>
+  <text x="58" y="232" class="font card-sub">• 多周期前复权 K 线与 5 日分时</text>
+
+  <!-- Source Card 2: Sina Cold Backup -->
+  <rect x="44" y="266" width="216" height="92" rx="10" fill="#151c2c" stroke="#334155" stroke-width="1"/>
+  <text x="58" y="290" class="font card-title">新浪行情（统一冷备）</text>
+  <text x="58" y="311" class="font card-sub">• 仅主源异常时当轮自动兜底</text>
+  <text x="58" y="330" class="font card-sub">• 代理折溢价（权重自动折半）</text>
+  <text x="58" y="348" class="font card-sub">• 无内外盘 → 净流标 partial</text>
+
+  <!-- Source Card 3: Sina Index Futures -->
+  <rect x="44" y="374" width="216" height="104" rx="10" fill="#151c2c" stroke="#b45309" stroke-width="1.1"/>
+  <rect x="44" y="374" width="216" height="4" rx="2" fill="#f59e0b"/>
+  <text x="58" y="400" class="font card-title">股指期货辅助源（独立超时）</text>
+  <text x="58" y="421" class="mono card-sub" fill="#fcd34d">IF0 · IH0 · IC0 · IM0</text>
+  <text x="58" y="441" class="font card-sub">• 2.0s 独立短超时，绝不阻塞主源</text>
+  <text x="58" y="460" class="font card-sub">• 计算实时基差与 60s 基差跃迁</text>
+
+  <!-- Source Card 4: SSE & SZSE Official -->
+  <rect x="44" y="494" width="216" height="122" rx="10" fill="#151c2c" stroke="#15803d" stroke-width="1.1"/>
+  <rect x="44" y="494" width="216" height="4" rx="2" fill="#22c55e"/>
+  <text x="58" y="520" class="font card-title">沪深交易所官方份额</text>
+  <text x="58" y="541" class="font card-sub">• 上交所：官方 JSON 接口</text>
+  <text x="58" y="560" class="font card-sub">• 深交所：官方全量 XLSX 表</text>
+  <text x="58" y="579" class="font card-sub">• subname 交易日准入防脏写</text>
+  <text x="58" y="598" class="font card-sub">• 20:30 预同步 / 次日 08:45 实锤</text>
+
+  <!-- Column 2: Python Core Container -->
+  <rect x="316" y="88" width="528" height="544" rx="12" fill="#101520" stroke="#2563eb" stroke-width="1.2"/>
+  <text x="334" y="112" class="font sec-label" fill="#93c5fd">02 · PYTHON 3.11 + FASTAPI 单容器核心（UV 管理）</text>
+
+  <!-- Provider Protocol Layer -->
+  <rect x="334" y="128" width="492" height="66" rx="10" fill="#151c2c" stroke="#334155" stroke-width="1"/>
+  <text x="350" y="151" class="font card-title">可插拔采集层（QuoteProvider / FuturesProvider）</text>
+  <text x="350" y="173" class="font card-sub" font-size="11">统一快照模型（预留 L2 扩展）· APScheduler 3s 轮询 + 15:10 / 20:30 / 08:45 定时</text>
+
+  <!-- Dual-Track Engine Wrapper -->
+  <rect x="334" y="212" width="492" height="226" rx="10" fill="#0d131f" stroke="#334155" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="350" y="233" class="font sec-label" fill="#cbd5e1">双轨解耦检测引擎</text>
+  <text x="812" y="233" class="mono sec-label" text-anchor="end" fill="#64748b">detector.py · scoring.py</text>
+
+  <!-- Track 1 Box -->
+  <rect x="348" y="246" width="228" height="176" rx="9" fill="#181520" stroke="#dc2626" stroke-width="1.2"/>
+  <rect x="348" y="246" width="228" height="4" rx="2" fill="#ef4444"/>
+  <text x="362" y="272" class="font card-title">轨道 1 · 国家队指纹引擎</text>
+  <text x="362" y="294" class="font card-sub">• 15 日同分钟中位数基线（抗极值）</text>
+  <text x="362" y="313" class="font card-sub">• 主/次龙头分档放量准入闸门</text>
+  <text x="362" y="332" class="font card-sub">• 五维 0-100 置信度 + 缺项归一化</text>
+  <text x="362" y="351" class="font card-sub">• 五类微结构（含托底/压盘识别）</text>
+  <text x="362" y="370" class="font card-sub">• 180s 同组/跨组共振 · NT: 冷却</text>
+  <rect x="362" y="384" width="144" height="22" rx="6" fill="#2a1419" stroke="#991b1b"/>
+  <text x="372" y="399" class="mono pill-text" fill="#fca5a5">默认仅推强信号/共振</text>
+
+  <!-- Track 2 Box -->
+  <rect x="588" y="246" width="224" height="176" rx="9" fill="#171923" stroke="#d97706" stroke-width="1.2"/>
+  <rect x="588" y="246" width="224" height="4" rx="2" fill="#f59e0b"/>
+  <text x="602" y="272" class="font card-title">轨道 2 · 极速行情雷达</text>
+  <text x="602" y="294" class="font card-sub">• 30s / 60s 极速斜率双窗</text>
+  <text x="602" y="313" class="font card-sub">• 大盘低波 / 高弹性分档阈值</text>
+  <text x="602" y="332" class="font card-sub">• 流动性自适应成交保底防噪</text>
+  <text x="602" y="351" class="font card-sub">• 自动归因（ETF / 期指 / 情绪）</text>
+  <text x="602" y="370" class="font card-sub">• 60s 极速共振 · RADAR: 冷却</text>
+  <rect x="602" y="384" width="146" height="22" rx="6" fill="#291f10" stroke="#92400e"/>
+  <text x="612" y="399" class="mono pill-text" fill="#fcd34d">默认仅推多只同步脉冲</text>
+
+  <!-- Intraday Flow & Reconciliation -->
+  <rect x="334" y="454" width="240" height="74" rx="10" fill="#151c2c" stroke="#15803d" stroke-width="1"/>
+  <text x="350" y="478" class="font card-title">盘中净流估算 &amp; 实锤对照</text>
+  <text x="350" y="499" class="font card-sub">分钟 OFI × 折溢价权重累加（亿元）</text>
+  <text x="350" y="517" class="font card-sub">次日与交易所官方净申赎比对偏差</text>
+
+  <!-- SSE & REST API -->
+  <rect x="588" y="454" width="238" height="74" rx="10" fill="#151c2c" stroke="#3b82f6" stroke-width="1"/>
+  <text x="604" y="478" class="font card-title">FastAPI + SSE 广播器</text>
+  <text x="604" y="499" class="mono card-sub">GET /api/stream (25s 心跳)</text>
+  <text x="604" y="517" class="font card-sub">实时 snapshot / alert + 静态 SPA</text>
+
+  <!-- SQLite Storage -->
+  <rect x="334" y="544" width="492" height="72" rx="10" fill="#131926" stroke="#475569" stroke-width="1.1"/>
+  <text x="350" y="568" class="font card-title">SQLite (WAL 模式 · 单文件持久化 data/sentinel.db)</text>
+  <text x="350" y="589" class="mono" font-size="9.5" fill="#94a3b8">minute_bars · daily_shares · daily_intraday_flow_estimates · alerts · app_config</text>
+  <text x="350" y="606" class="font card-sub">幂等无损 Schema 升级，自动兼容历史配置与用户自定义标的池</text>
+
+  <!-- Column 3: Delivery & UI -->
+  <rect x="884" y="88" width="248" height="544" rx="12" fill="#101520" stroke="#1e293b" stroke-width="1"/>
+  <text x="900" y="112" class="font sec-label">03 · 实时触达与看盘终端</text>
+
+  <!-- Feishu Card 2.0 -->
+  <rect x="900" y="128" width="216" height="202" rx="10" fill="#151c2c" stroke="#7c3aed" stroke-width="1.2"/>
+  <rect x="900" y="128" width="216" height="4" rx="2" fill="#8b5cf6"/>
+  <text x="914" y="154" class="font card-title">飞书 Card 2.0 单聊推送</text>
+  <text x="914" y="177" class="font card-sub">• 4 路独立高信噪比开关</text>
+  <text x="914" y="196" class="font card-sub">• 红(偏买) / 绿(偏卖) / 橙(分歧)</text>
+  <text x="914" y="215" class="font card-sub">• 置信度分 + 3-5 条命中证据</text>
+  <text x="914" y="234" class="font card-sub">• 15:10 收盘量价与估流快报</text>
+  <text x="914" y="253" class="font card-sub">• 08:45 官方份额实锤误差卡</text>
+  <text x="914" y="272" class="font card-sub">• 核心监控失明 HEALTH 告警</text>
+  <rect x="914" y="290" width="188" height="24" rx="6" fill="#211834" stroke="#6d28d9"/>
+  <text x="1008" y="306" class="font pill-text" text-anchor="middle" fill="#c4b5fd">一键静音 30 分 · 落库不漏记</text>
+
+  <!-- Web Dashboard -->
+  <rect x="900" y="350" width="216" height="266" rx="10" fill="#151c2c" stroke="#2563eb" stroke-width="1.2"/>
+  <rect x="900" y="350" width="216" height="4" rx="2" fill="#3b82f6"/>
+  <text x="914" y="376" class="font card-title">Web 看盘看板（SPA）</text>
+  <text x="914" y="396" class="mono" font-size="10.5" fill="#93c5fd">TanStack Start · React 19</text>
+  <text x="914" y="413" class="mono" font-size="10.5" fill="#93c5fd">Tailwind v4 · HeroUI · ECharts</text>
+
+  <rect x="914" y="428" width="188" height="36" rx="7" fill="#1b2436" stroke="#2d3b55"/>
+  <text x="924" y="444" class="mono pill-text" fill="#f8fafc">/  实时看盘墙</text>
+  <text x="924" y="458" class="font card-sub">双窗格分时/多周期K线 · 组共振</text>
+
+  <rect x="914" y="472" width="188" height="36" rx="7" fill="#1b2436" stroke="#2d3b55"/>
+  <text x="924" y="488" class="mono pill-text" fill="#f8fafc">/shares  官方份额复盘</text>
+  <text x="924" y="502" class="font card-sub">30日净流叠加沪深300 · 误差表</text>
+
+  <rect x="914" y="516" width="188" height="36" rx="7" fill="#1b2436" stroke="#2d3b55"/>
+  <text x="924" y="532" class="mono pill-text" fill="#f8fafc">/alerts  异动回放</text>
+  <text x="924" y="546" class="font card-sub">按轨道/形态筛选 · 关联当日实锤</text>
+
+  <rect x="914" y="560" width="188" height="36" rx="7" fill="#1b2436" stroke="#2d3b55"/>
+  <text x="924" y="576" class="mono pill-text" fill="#f8fafc">/settings  热更新配置</text>
+  <text x="924" y="590" class="font card-sub">阈值/角色/开关/飞书凭证即时生效</text>
+
+  <!-- Connecting Arrows: Col 1 -> Col 2 -->
+  <path d="M 260 162 L 330 162" stroke="#3b82f6" stroke-width="1.8" fill="none" marker-end="url(#arrowBlue)"/>
+  <path d="M 260 312 L 296 312 L 296 172 L 330 172" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#arrowSlate)"/>
+  <path d="M 260 426 L 304 426 L 304 334 L 344 334" stroke="#f59e0b" stroke-width="1.6" fill="none" marker-end="url(#arrowAmber)"/>
+  <path d="M 260 556 L 304 556 L 304 492 L 330 492" stroke="#22c55e" stroke-width="1.6" fill="none" marker-end="url(#arrowGreen)"/>
+
+  <!-- Internal Arrows in Col 2 -->
+  <path d="M 480 194 L 480 242" stroke="#ef4444" stroke-width="1.6" fill="none" marker-end="url(#arrowRed)"/>
+  <path d="M 608 194 L 608 242" stroke="#f59e0b" stroke-width="1.6" fill="none" marker-end="url(#arrowAmber)"/>
+  <path d="M 454 422 L 454 450" stroke="#22c55e" stroke-width="1.5" fill="none" marker-end="url(#arrowGreen)"/>
+  <path d="M 700 422 L 700 450" stroke="#3b82f6" stroke-width="1.5" fill="none" marker-end="url(#arrowBlue)"/>
+  <path d="M 454 528 L 454 540" stroke="#64748b" stroke-width="1.4" fill="none" marker-end="url(#arrowSlate)"/>
+  <path d="M 700 528 L 700 540" stroke="#64748b" stroke-width="1.4" fill="none" marker-end="url(#arrowSlate)"/>
+
+  <!-- Connecting Arrows: Col 2 -> Col 3 -->
+  <path d="M 812 314 L 860 314 L 860 224 L 896 224" stroke="#ef4444" stroke-width="1.8" fill="none" marker-end="url(#arrowRed)"/>
+  <text x="849" y="206" class="font edge-label" text-anchor="middle" fill="#c4b5fd">告警/日报</text>
+
+  <path d="M 826 492 L 896 492" stroke="#3b82f6" stroke-width="1.8" fill="none" marker-end="url(#arrowBlue)"/>
+  <text x="862" y="482" class="mono edge-label" text-anchor="middle" fill="#93c5fd">SSE</text>
+  <text x="862" y="508" class="mono edge-label" text-anchor="middle" fill="#64748b">REST</text>
+</svg>

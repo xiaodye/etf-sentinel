@@ -24,4 +24,5 @@ Before opening or updating a PR, pass the same gates CI runs:
 
 - **Issue tracker** (local markdown files under `.scratch/<feature-slug>/`): read `docs/agents/issue-tracker.md` when creating, fetching, updating, or wayfinding specs and numbered tickets.
 - **Domain docs** (single-context layout: `GLOSSARY.md` and `docs/adr/` at repo root): read `docs/agents/domain.md` when exploring domain vocabulary, naming concepts, or checking/reopening ADRs.
-- **Deployment & Mac Mini ops**: read `docs/03-CI-CD自动部署配置指南.md` and `docs/03-部署与使用运维手册.md` when changing CI/CD, Docker, or `scripts/deploy-mac-mini.sh`.
+- **Monitoring rules & watchlist reference**: read `docs/monitoring-rules.md` and `docs/watchlist-etfs.md` when changing detection scoring, thresholds, or default watchlist definitions.
+- **Deployment & CI/CD**: inspect `.github/workflows/ci-cd.yml`, `Dockerfile`, `docker-compose.yml`, and `scripts/deploy-mac-mini.sh` directly when changing CI/CD or container deployment.
