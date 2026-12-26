@@ -294,6 +294,7 @@ async def get_all_config() -> dict[str, Any]:
             "has_secret": bool(secret),
             "receive_id": fcfg.get("receive_id", ""),
             "receive_id_type": fcfg.get("receive_id_type", "open_id"),
+            "web_base_url": fcfg.get("web_base_url", ""),
         },
         "benchmark_groups": list(BENCHMARK_INDICES.keys()),
     }
@@ -322,17 +323,24 @@ class FeishuConfigPayload(BaseModel):
     app_secret: str | None = None
     receive_id: str
     receive_id_type: str = "open_id"
+    web_base_url: str | None = None
 
 
 @app.put("/api/config/feishu")
 async def update_feishu_config(payload: FeishuConfigPayload) -> dict[str, Any]:
     cur = db.get_feishu_config()
+    web_base_url = (
+        payload.web_base_url.strip()
+        if payload.web_base_url is not None
+        else cur.get("web_base_url", "")
+    )
     new_cfg = {
         "app_id": payload.app_id.strip(),
         # 若前端未修改密钥（留空），保留原有密钥
         "app_secret": payload.app_secret.strip() if payload.app_secret else cur.get("app_secret", ""),
         "receive_id": payload.receive_id.strip(),
         "receive_id_type": payload.receive_id_type.strip() or "open_id",
+        "web_base_url": web_base_url,
     }
     db.set_config("feishu", new_cfg)
     return {"ok": True, "configured": service.notifier.is_configured()}

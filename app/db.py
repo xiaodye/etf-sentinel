@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from app.calendar_cn import previous_trading_day
-from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, settings
+from app.config import DEFAULT_THRESHOLDS, DEFAULT_WATCHLIST, DEFAULT_WEB_BASE_URL, settings
 from app.models import estimate_net_flow_yi
 
 
@@ -120,6 +120,7 @@ class Database:
                         "app_secret": settings.feishu_app_secret,
                         "receive_id": settings.feishu_receive_id,
                         "receive_id_type": settings.feishu_receive_id_type,
+                        "web_base_url": settings.feishu_web_base_url,
                     },
                 )
             if not self._get_raw(conn, "mute_state"):
@@ -162,12 +163,17 @@ class Database:
 
     def get_feishu_config(self) -> dict[str, str]:
         stored = self.get_config("feishu", {})
-        # 环境变量优先补全空值
+        if "web_base_url" in stored:
+            web_base_url = str(stored.get("web_base_url") or "").strip()
+        else:
+            web_base_url = (settings.feishu_web_base_url or DEFAULT_WEB_BASE_URL).strip()
+        # 环境变量优先补全凭证空值；web_base_url 仅在未落库时回落默认值，显式清空保存为 "" 后不再回落
         return {
             "app_id": stored.get("app_id") or settings.feishu_app_id,
             "app_secret": stored.get("app_secret") or settings.feishu_app_secret,
             "receive_id": stored.get("receive_id") or settings.feishu_receive_id,
             "receive_id_type": stored.get("receive_id_type") or settings.feishu_receive_id_type or "open_id",
+            "web_base_url": web_base_url,
         }
 
     # -------- Minute Bars & Baselines --------
