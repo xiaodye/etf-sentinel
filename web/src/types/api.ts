@@ -1,7 +1,8 @@
 export type DegradedItemCode =
   | "baseline_insufficient"
   | "quote_degraded"
-  | "shares_attention";
+  | "shares_attention"
+  | "futures_unavailable";
 
 export interface DegradedItem {
   code: DegradedItemCode;
@@ -35,6 +36,23 @@ export interface BenchmarkQuote {
 export type PrimaryQuoteSource = "tencent" | "sina";
 export type WatchlistRole = "leader" | "secondary";
 export type PremiumSource = "iopv" | "index_proxy";
+export type FuturesCausality = "ETF_LED" | "FUTURES_LED" | "SYNC" | "UNAVAILABLE";
+
+export interface FuturesQuote {
+  symbol: string;
+  index_group: string;
+  name: string;
+  price: number;
+  pre_settle: number;
+  pct_chg: number;
+  basis_pct: number;
+  pct_30s: number;
+  pct_60s: number;
+  delta_basis_60s: number;
+  volume: number;
+  open_interest: number;
+  timestamp?: string;
+}
 
 export interface GroupSummary {
   group: string;
@@ -49,6 +67,7 @@ export interface GroupSummary {
   avg_iopv_premium_source?: PremiumSource;
   base_secondary_share?: number | null;
   secondary_share_surge?: number | null;
+  futures_causality?: FuturesCausality;
   direction_bias: "BUY" | "SELL" | "NEUTRAL";
 }
 
@@ -106,6 +125,7 @@ export interface LiveResponse {
   backfill_status: string;
   degraded_items?: DegradedItem[];
   benchmarks: Record<string, BenchmarkQuote>;
+  futures?: Record<string, FuturesQuote>;
   groups: GroupSummary[];
   quotes: RealtimeQuote[];
 }

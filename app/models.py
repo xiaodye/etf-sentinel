@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, computed_field
 
 WatchlistRole = Literal["leader", "secondary"]
 PremiumSource = Literal["iopv", "index_proxy"]
+FuturesCausality = Literal["ETF_LED", "FUTURES_LED", "SYNC", "UNAVAILABLE"]
 
 
 def code_to_market_code(code: str, exchange: str | None = None) -> str:
@@ -136,6 +137,7 @@ class DegradedItem(BaseModel):
         "baseline_insufficient",
         "quote_degraded",
         "shares_attention",
+        "futures_unavailable",
     ]
     severity: Literal["warning", "info"] = "warning"
     label: str

@@ -70,6 +70,14 @@ export function ResonanceStrip({
                 <span className={`shrink-0 font-mono text-xs font-medium ${signalStyle.textCls}`}>
                   {hasStrong ? `共振 ${g.active_strong}` : `异动 ${g.active_warn}`}
                 </span>
+              ) : g.futures_causality === "ETF_LED" ? (
+                <span className="shrink-0 rounded bg-[#dc2626]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#dc2626] dark:bg-[#e5484d]/15 dark:text-[#e5484d]">
+                  现货主导
+                </span>
+              ) : g.futures_causality === "FUTURES_LED" ? (
+                <span className="shrink-0 rounded bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-600 dark:text-sky-400">
+                  期指主导
+                </span>
               ) : null}
             </div>
 

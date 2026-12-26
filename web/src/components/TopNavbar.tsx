@@ -16,7 +16,13 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
-import type { BenchmarkQuote, DegradedItem, HealthResponse, LiveResponse } from "../types/api";
+import type {
+  BenchmarkQuote,
+  DegradedItem,
+  FuturesQuote,
+  HealthResponse,
+  LiveResponse,
+} from "../types/api";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import type { SseConnectionState } from "../lib/sse";
 import { useTheme, type ThemeMode } from "../lib/theme";
@@ -53,6 +59,8 @@ const BENCH_ORDER = [
   "SSE180FIN",
 ] as const;
 
+const FUTURES_ORDER = ["IF0", "IH0", "IC0", "IM0"] as const;
+
 export function TopNavbar({
   live,
   health,
@@ -78,11 +86,19 @@ export function TopNavbar({
   const muted = Boolean(live?.muted ?? health?.muted);
   const degradedItems: DegradedItem[] = live?.degraded_items ?? health?.degraded_items ?? [];
   const benchmarks: Record<string, BenchmarkQuote> = live?.benchmarks || {};
+  const futuresMap: Record<string, FuturesQuote> = live?.futures || {};
   const isTrading = marketStatus.includes("交易中") || marketStatus.includes("竞价");
 
   const benchEntries = BENCH_ORDER.map((key) => ({ key, data: benchmarks[key] })).filter(
     (entry): entry is { key: (typeof BENCH_ORDER)[number]; data: BenchmarkQuote } =>
       Boolean(entry.data)
+  );
+  const futuresEntries = FUTURES_ORDER.map((sym) => ({
+    sym,
+    data: futuresMap[sym],
+  })).filter(
+    (entry): entry is { sym: (typeof FUTURES_ORDER)[number]; data: FuturesQuote } =>
+      Boolean(entry.data && entry.data.price > 0)
   );
 
   return (
@@ -299,8 +315,8 @@ export function TopNavbar({
         </div>
       </div>
 
-      {/* 8 Benchmark Indices Ticker Strip */}
-      {benchEntries.length > 0 && (
+      {/* Benchmark Indices & Index Futures Ticker Strip */}
+      {(benchEntries.length > 0 || futuresEntries.length > 0) && (
         <div className="border-t border-border/70 bg-surface/60">
           <div className="mx-auto flex max-w-[1600px] items-center gap-2 overflow-x-auto px-4 py-1.5 sm:px-6">
             {benchEntries.map(({ key, data }) => (
@@ -317,6 +333,37 @@ export function TopNavbar({
                 </span>
               </div>
             ))}
+            {futuresEntries.length > 0 && (
+              <>
+                {benchEntries.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="mx-0.5 h-4 w-px shrink-0 bg-border"
+                  />
+                )}
+                {futuresEntries.map(({ sym, data }) => (
+                  <div
+                    key={sym}
+                    title={`${data.name} · 30s ${fmtSigned(data.pct_30s, 2, "%")} · 60s基差变化 ${fmtSigned(data.delta_basis_60s, 2, "%")}`}
+                    className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/80 bg-surface-secondary/70 px-2.5 py-1 text-xs tabular-nums"
+                  >
+                    <span className="font-mono font-semibold text-foreground">{sym}</span>
+                    <span className="font-mono text-muted">
+                      {Number(data.price || 0).toFixed(1)}
+                    </span>
+                    <span className={`font-mono font-medium ${ashareTextClass(data.pct_chg)}`}>
+                      {fmtSigned(data.pct_chg, 2, "%")}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted">
+                      基差{" "}
+                      <span className={ashareTextClass(data.basis_pct)}>
+                        {fmtSigned(data.basis_pct, 2, "%")}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         </div>
       )}
