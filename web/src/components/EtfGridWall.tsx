@@ -120,17 +120,14 @@ export function EtfGridWall({
   }[cols];
 
   const renderSignalText = (q: RealtimeQuote) => {
+    if (q.signal_level === "NORMAL") return null;
     const score = Number(q.confidence_score || 0);
     const patLabel = formatActionPattern(q.action_pattern);
-    if (q.signal_level === "NORMAL" && !patLabel && score <= 0) return null;
     const label =
       patLabel && score > 0
         ? `${patLabel} · ${score}分`
         : patLabel || formatAlertBadge(q.signal_level, q.signal_direction);
-    const { textCls } = getSignalVisualStyle(
-      q.signal_level === "NORMAL" ? "WARN" : q.signal_level,
-      q.signal_direction
-    );
+    const { textCls } = getSignalVisualStyle(q.signal_level, q.signal_direction);
     return <span className={`font-mono text-xs font-medium ${textCls}`}>{label}</span>;
   };
 

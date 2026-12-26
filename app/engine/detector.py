@@ -919,6 +919,50 @@ class AnomalyDetector:
                     out[grp] = round((price - ref_p) / ref_p * 100.0, 3)
         return out
 
+    def _build_nt_resonance_meta(
+        self,
+        trigs: list[ActiveTrigger],
+        direction: str,
+        *,
+        grp: str | None,
+        is_cross: bool,
+    ) -> tuple[int, ActionPattern, str, list[str]]:
+        has_sec = any(t.role == "secondary" for t in trigs)
+        res_score = compute_resonance_confidence(
+            [t.confidence_score for t in trigs],
+            has_secondary=has_sec,
+            is_cross_group=is_cross,
+        )
+        dom_pattern: ActionPattern = pick_dominant_pattern([t.action_pattern for t in trigs]) or (
+            "SWEEP_BUY"
+            if direction == "BUY"
+            else ("DUMP_SELL" if direction == "SELL" else "DIVERGENCE")
+        )
+        pat_cn = action_pattern_label(dom_pattern)
+        sec_list = [t.code for t in trigs if t.role == "secondary"]
+        ev_pool: list[str] = []
+        if is_cross:
+            groups = sorted({t.index_group for t in trigs})
+            ev_pool.append(f"跨 {', '.join(groups)} 共 {len(trigs)} 只核心宽基同步{pat_cn}")
+            if sec_list:
+                ev_pool.append(f"含汇金次龙头 {'、'.join(sec_list[:4])} 同步参与")
+        else:
+            gm = self.latest_group_metrics.get(grp or "") or {}
+            if sec_list:
+                surge = gm.get("secondary_share_surge")
+                surge_note = f"（次龙头占比 {surge:.1f}x）" if surge and surge >= 1.3 else ""
+                ev_pool.append(
+                    f"{grp} 组 {len(trigs)} 只同步放量，含汇金次龙头 {'、'.join(sec_list[:3])}{surge_note}"
+                )
+            else:
+                ev_pool.append(f"{grp} 组 {len(trigs)} 只核心宽基同步放量")
+
+        for t in sorted(trigs, key=lambda x: x.confidence_score, reverse=True):
+            for line in t.evidence or []:
+                if line not in ev_pool and len(ev_pool) < 6:
+                    ev_pool.append(line)
+        return res_score, dom_pattern, pat_cn, ev_pool[:6]
+
     def process_quotes(
         self,
         quotes: list[RealtimeQuote],
@@ -992,7 +1036,11 @@ class AnomalyDetector:
         fast_single_candidates: dict[str, tuple[RealtimeQuote, FastSignalMatch, float]] = {}
         vol_single_candidates: dict[str, tuple[RealtimeQuote, VolumeSignalMatch]] = {}
         group_share_acc: dict[str, dict[str, Any]] = {}
-        group_valid_counts: dict[str, int] = {}
+        group_polled_counts: dict[str, int] = {}
+        for q_item in quotes:
+            group_polled_counts[q_item.index_group] = (
+                group_polled_counts.get(q_item.index_group, 0) + 1
+            )
         # 过轨道 1 放量闸门的候选标的：(quote, direction, action_pattern, pct_5m, gate_5m, strong_5m)
         gated_candidates: list[
             tuple[RealtimeQuote, Literal["BUY", "SELL", "NEUTRAL"], ActionPattern, float, float, float]
@@ -1006,7 +1054,6 @@ class AnomalyDetector:
 
             dq = self._ticks.setdefault(q.code, deque(maxlen=300))
             if has_valid_quote:
-                group_valid_counts[q.index_group] = group_valid_counts.get(q.index_group, 0) + 1
                 dq.append(
                     TickSample(
                         ts=now,
@@ -1177,7 +1224,7 @@ class AnomalyDetector:
                     action_pattern=action_pattern,
                     gate_amt_5m_wan=gate_amt_5m,
                     strong_amt_5m_wan=strong_amt_5m,
-                    group_etf_count=group_valid_counts.get(q.index_group, 1),
+                    group_etf_count=group_polled_counts.get(q.index_group, 1),
                     same_group_peer_count=len(peers),
                     same_group_has_secondary=bool(sec_codes),
                     secondary_peer_codes=sec_codes,
@@ -1295,35 +1342,11 @@ class AnomalyDetector:
 
             for (grp, direction), trigs in by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
-                    has_sec = any(t.role == "secondary" for t in trigs)
-                    res_score = compute_resonance_confidence(
-                        [t.confidence_score for t in trigs],
-                        has_secondary=has_sec,
-                        is_cross_group=False,
+                    res_score, dom_pattern, pat_cn, ev_pool = self._build_nt_resonance_meta(
+                        trigs, direction, grp=grp, is_cross=False
                     )
-                    dom_pattern = pick_dominant_pattern([t.action_pattern for t in trigs]) or (
-                        "SWEEP_BUY"
-                        if direction == "BUY"
-                        else ("DUMP_SELL" if direction == "SELL" else "DIVERGENCE")
-                    )
-                    pat_cn = action_pattern_label(dom_pattern)
                     gm = self.latest_group_metrics.get(grp) or {}
                     causality = self.latest_group_causality.get(grp, "UNAVAILABLE")
-                    ev_pool: list[str] = []
-                    sec_list = [t.code for t in trigs if t.role == "secondary"]
-                    if sec_list:
-                        surge = gm.get("secondary_share_surge")
-                        surge_note = f"（次龙头占比 {surge:.1f}x）" if surge and surge >= 1.3 else ""
-                        ev_pool.append(
-                            f"{grp} 组 {len(trigs)} 只同步放量，含汇金次龙头 {'、'.join(sec_list[:3])}{surge_note}"
-                        )
-                    else:
-                        ev_pool.append(f"{grp} 组 {len(trigs)} 只核心宽基同步放量")
-                    for t in sorted(trigs, key=lambda x: x.confidence_score, reverse=True):
-                        for line in t.evidence or []:
-                            if line not in ev_pool and len(ev_pool) < 5:
-                                ev_pool.append(line)
-
                     names_str = " / ".join(
                         f"{t.name}({t.peak_vol_ratio}x·{t.confidence_score}分)" for t in trigs
                     )
@@ -1348,7 +1371,7 @@ class AnomalyDetector:
                         extra_metrics={
                             "confidence_score": res_score,
                             "action_pattern": dom_pattern,
-                            "evidence": ev_pool[:6],
+                            "evidence": ev_pool,
                             "futures_causality": causality,
                             "secondary_share_surge": gm.get("secondary_share_surge"),
                         },
@@ -1362,29 +1385,9 @@ class AnomalyDetector:
             for direction, trigs in by_dir.items():
                 groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
-                    has_sec = any(t.role == "secondary" for t in trigs)
-                    res_score = compute_resonance_confidence(
-                        [t.confidence_score for t in trigs],
-                        has_secondary=has_sec,
-                        is_cross_group=True,
+                    res_score, dom_pattern, pat_cn, ev_pool = self._build_nt_resonance_meta(
+                        trigs, direction, grp=None, is_cross=True
                     )
-                    dom_pattern = pick_dominant_pattern([t.action_pattern for t in trigs]) or (
-                        "SWEEP_BUY"
-                        if direction == "BUY"
-                        else ("DUMP_SELL" if direction == "SELL" else "DIVERGENCE")
-                    )
-                    pat_cn = action_pattern_label(dom_pattern)
-                    ev_pool = [
-                        f"跨 {', '.join(groups)} 共 {len(trigs)} 只核心宽基同步{pat_cn}"
-                    ]
-                    sec_list = [t.code for t in trigs if t.role == "secondary"]
-                    if sec_list:
-                        ev_pool.append(f"含汇金次龙头 {'、'.join(sec_list[:4])} 同步参与")
-                    for t in sorted(trigs, key=lambda x: x.confidence_score, reverse=True):
-                        for line in t.evidence or []:
-                            if line not in ev_pool and len(ev_pool) < 5:
-                                ev_pool.append(line)
-
                     al = self._try_emit_resonance(
                         cd_key=f"NT:CROSS:{direction}",
                         extra_cd_keys=None,
@@ -1406,7 +1409,7 @@ class AnomalyDetector:
                         extra_metrics={
                             "confidence_score": res_score,
                             "action_pattern": dom_pattern,
-                            "evidence": ev_pool[:6],
+                            "evidence": ev_pool,
                         },
                     )
                     if al is not None:

@@ -271,6 +271,8 @@ def score_national_team_signal(
             evidence.append(f"汇金次龙头 {q.code} 主动放量触发")
         elif secondary_share_surge is not None and secondary_share_surge >= 1.6:
             evidence.append(f"组内汇金次龙头成交占比飙升至 {secondary_share_surge:.1f}x")
+        else:
+            evidence.append("主龙头单独放量（同组次龙头暂未同步）")
 
     earned += dim3
     avail_max += dim3_max
@@ -316,6 +318,12 @@ def score_national_team_signal(
                 evidence.append(f"{ofi_win}{side_cn}净占比 OFI {eff_ofi:+.2f}")
         earned += dim5
         breakdown["ofi"] = round(dim5, 1)
+
+    if len(evidence) < 3:
+        evidence.append(
+            f"微结构定性：{action_pattern_label(action_pattern)}"
+            f"（买五档 {q.bid5_amount_wan:.0f}万 / 卖五档 {q.ask5_amount_wan:.0f}万）"
+        )
 
     normalized = (earned / avail_max * 100.0) if avail_max > 0 else 0.0
     final_score = max(0, min(100, round(normalized + penalty)))

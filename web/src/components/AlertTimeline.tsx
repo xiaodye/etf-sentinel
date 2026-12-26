@@ -3,7 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, ButtonGroup, Card, Chip, ListBox, Select, Spinner } from "@heroui/react";
 import { Bell, CheckCircle2, RefreshCw, ShieldAlert, Zap } from "lucide-react";
 import { sentinelApi } from "../lib/api";
+import type { ActionPattern } from "../types/api";
 import {
+  ACTION_PATTERN_LABELS,
   actionPatternChipColor,
   ashareTextClass,
   describeAlertCategory,
@@ -14,13 +16,7 @@ import {
 } from "../lib/format";
 
 export type AlertLevelFilter = "" | "STRONG" | "WARN" | "HEALTH";
-type PatternFilter =
-  | "ALL"
-  | "SWEEP_BUY"
-  | "SUPPORT_ABSORB"
-  | "DUMP_SELL"
-  | "CAP_PRESSURE"
-  | "DIVERGENCE";
+type PatternFilter = "ALL" | ActionPattern;
 
 interface AlertTimelineProps {
   level: AlertLevelFilter;
@@ -36,11 +32,9 @@ const FILTER_OPTIONS: Array<{ key: AlertLevelFilter; label: string }> = [
 
 const PATTERN_FILTER_OPTIONS: Array<{ id: PatternFilter; label: string }> = [
   { id: "ALL", label: "全部行为形态" },
-  { id: "SWEEP_BUY", label: "扫货急拉" },
-  { id: "SUPPORT_ABSORB", label: "放量托底" },
-  { id: "DUMP_SELL", label: "派发急跌" },
-  { id: "CAP_PRESSURE", label: "放量压盘" },
-  { id: "DIVERGENCE", label: "巨量分歧" },
+  ...(Object.entries(ACTION_PATTERN_LABELS) as Array<[ActionPattern, string]>).map(
+    ([id, label]) => ({ id, label })
+  ),
 ];
 
 export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {

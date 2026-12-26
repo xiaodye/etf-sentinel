@@ -1,4 +1,4 @@
-import type { RealtimeQuote } from "../types/api";
+import type { ActionPattern, RealtimeQuote } from "../types/api";
 
 export function fmtSigned(v: number | null | undefined, digits = 2, suffix = ""): string {
   const n = Number(v || 0);
@@ -27,7 +27,7 @@ export function formatDirectionCn(dir: string): string {
   return "分歧";
 }
 
-export const ACTION_PATTERN_LABELS: Record<string, string> = {
+export const ACTION_PATTERN_LABELS: Record<ActionPattern, string> = {
   SWEEP_BUY: "扫货急拉",
   SUPPORT_ABSORB: "放量托底",
   DUMP_SELL: "派发急跌",
@@ -37,7 +37,7 @@ export const ACTION_PATTERN_LABELS: Record<string, string> = {
 
 export function formatActionPattern(pattern: string | null | undefined): string {
   if (!pattern) return "";
-  return ACTION_PATTERN_LABELS[pattern] || pattern;
+  return ACTION_PATTERN_LABELS[pattern as ActionPattern] || pattern;
 }
 
 export function actionPatternChipColor(

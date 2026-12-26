@@ -64,6 +64,33 @@ def _pick_short_pct(
     return fallback
 
 
+def _build_nt_header_tags(
+    tag_color: str,
+    action_pattern: Any,
+    confidence_score: Any,
+) -> tuple[list[tuple[str, str]], str]:
+    pat_cn = action_pattern_label(str(action_pattern) if action_pattern else None)
+    tags: list[tuple[str, str]] = [("🏦 国家队指纹", tag_color), (pat_cn, tag_color)]
+    if confidence_score is not None:
+        tags.append((f"置信度 {int(confidence_score)}/100", "blue"))
+    return tags, pat_cn
+
+
+def _build_evidence_element(evidence: list[str]) -> dict[str, Any] | None:
+    if not evidence:
+        return None
+    ev_md = "**🎯 命中证据**\n" + "\n".join(f"- {item}" for item in evidence[:6])
+    return {"tag": "markdown", "content": ev_md}
+
+
+def _format_ofi_md(ofi: Any) -> str:
+    if ofi is None:
+        return color_md("--", "grey")
+    val = float(ofi)
+    col = "red" if val > 0 else ("green" if val < 0 else "grey")
+    return color_md(f"{val:+.2f}", col)
+
+
 class FeishuNotifier:
     """
     飞书自建应用单聊推送器（Card JSON 2.0）：
@@ -236,34 +263,26 @@ class FeishuNotifier:
                 ("相对基准溢价", signed_pct_md(rel_prem)),
             ]
         else:
-            pat_cn = action_pattern_label(str(action_pattern) if action_pattern else None)
-            tags.append(("🏦 国家队指纹", tag_color))
-            tags.append((pat_cn, tag_color))
-            if confidence_score is not None:
-                tags.append((f"置信度 {int(confidence_score)}/100", "blue"))
+            tags, _ = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
             prem_label = "真IOPV折溢价" if premium_source == "iopv" else "代理折溢价"
             prem_val_md = signed_pct_md(rel_prem)
             if delta_prem_60s != 0:
                 prem_val_md += f" <font color='grey'>({delta_prem_60s:+.2f}%)</font>"
             nt_vr = max(vr_5m, vr_1m) if (vr_5m > 0 or vr_1m > 0) else short_vr
             nt_vr_md = f"**{nt_vr:.2f}x**" if nt_vr > 0 else "**无基线**"
-            ofi_md = (
-                f"**{color_md(f'{float(eff_ofi):+.2f}', 'red' if float(eff_ofi) > 0 else ('green' if float(eff_ofi) < 0 else 'grey'))}**"
-                if eff_ofi is not None
-                else f"**{color_md('--', 'grey')}**"
-            )
             kpis = [
                 (prem_label, prem_val_md),
                 ("中位数量比", nt_vr_md),
-                ("主动买卖 OFI", ofi_md),
+                ("主动买卖 OFI", f"**{_format_ofi_md(eff_ofi)}**"),
                 ("当日涨跌", signed_pct_md(pct_chg)),
             ]
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
 
-        if not is_fast and evidence:
-            ev_md = "**🎯 命中证据**\n" + "\n".join(f"- {item}" for item in evidence[:6])
-            elements.append({"tag": "markdown", "content": ev_md})
+        if not is_fast:
+            ev_el = _build_evidence_element(evidence)
+            if ev_el is not None:
+                elements.append(ev_el)
 
         chart_el = vchart_line_card_element(
             title=f"{name} 近 30 分钟分时走势（现价 {price:.3f}）",
@@ -341,28 +360,40 @@ class FeishuNotifier:
                 ("方向定性", dir_cn),
             ]
         else:
-            pat_cn = action_pattern_label(str(action_pattern) if action_pattern else None)
+            tags, pat_cn = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
             dir_color = "red" if alert.direction == "BUY" else ("green" if alert.direction == "SELL" else "orange")
-            tags = [("🏦 国家队指纹", tag_color), (pat_cn, tag_color)]
-            if confidence_score is not None:
-                tags.append((f"置信度 {int(confidence_score)}/100", "blue"))
-            score_md = (
-                f"**{color_md(f'{int(confidence_score)}/100', dir_color)}**"
-                if confidence_score is not None
-                else signed_pct_md(avg_short)
+            avg_prem = (
+                round(sum(float(i.get("rel_premium_pct") or 0.0) for i in items) / len(items), 2)
+                if items
+                else 0.0
+            )
+            avg_delta_prem = (
+                round(sum(float(i.get("delta_prem_60s") or 0.0) for i in items) / len(items), 2)
+                if items
+                else 0.0
+            )
+            prem_kpi_md = signed_pct_md(avg_prem)
+            if avg_delta_prem != 0:
+                prem_kpi_md += f" <font color='grey'>({avg_delta_prem:+.2f}%)</font>"
+            valid_ofis = [float(i["ofi_60s"]) for i in items if i.get("ofi_60s") is not None]
+            avg_ofi = round(sum(valid_ofis) / len(valid_ofis), 2) if valid_ofis else None
+            max_vr = max(
+                (float(i.get("vol_ratio") or i.get("vol_ratio_5m") or 0.0) for i in items),
+                default=0.0,
             )
             kpis = [
-                ("同步异动", f"**{count} 只**"),
-                ("综合置信度", score_md),
+                ("真IOPV折溢价", prem_kpi_md),
+                ("最高中位量比", f"**{max_vr:.2f}x**" if max_vr > 0 else f"**{count} 只**"),
+                ("平均主动 OFI", f"**{_format_ofi_md(avg_ofi)}**"),
                 (amt_label, f"**{amt_val:.2f} 亿**"),
-                ("行为形态", f"**{color_md(pat_cn, dir_color)}**"),
             ]
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
 
-        if not is_fast and evidence:
-            ev_md = "**🎯 命中证据**\n" + "\n".join(f"- {item}" for item in evidence[:6])
-            elements.append({"tag": "markdown", "content": ev_md})
+        if not is_fast:
+            ev_el = _build_evidence_element(evidence)
+            if ev_el is not None:
+                elements.append(ev_el)
 
         # 原生 VChart 多标的对比柱状图（极速共振对比短窗涨跌%，放量共振对比量比倍数）
         if items:
@@ -415,6 +446,7 @@ class FeishuNotifier:
             if not is_fast:
                 table_cols.extend(
                     [
+                        {"name": "ofi", "display_name": "OFI", "data_type": "lark_md", "width": "auto"},
                         {"name": "score", "display_name": "置信度", "data_type": "text", "width": "auto"},
                         {"name": "pattern", "display_name": "形态", "data_type": "text", "width": "auto"},
                     ]
@@ -449,6 +481,7 @@ class FeishuNotifier:
                 }
                 if not is_fast:
                     sc = it.get("confidence_score")
+                    row_data["ofi"] = _format_ofi_md(it.get("ofi_60s"))
                     row_data["score"] = f"{int(sc)}分" if sc is not None else "--"
                     row_data["pattern"] = action_pattern_label(
                         str(it.get("action_pattern")) if it.get("action_pattern") else None
