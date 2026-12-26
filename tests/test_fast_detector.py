@@ -436,3 +436,105 @@ async def test_scheduler_respects_enable_fast_push_independently(tmp_path: Path)
     assert fast_alerts[0]["pushed"] is False
     assert feishu_calls == 0
     await svc.stop()
+
+
+def test_cross_group_fast_resonance_does_not_leak_duplicate_same_group_3s_later(tmp_path: Path) -> None:
+    """Regression: Cross-group FAST_RESONANCE containing 2 HS300 + 1 SSE50 must not fire a duplicate HS300 FAST_RESONANCE on the next 3s poll."""
+    db = Database(tmp_path / "no_dup_group.db")
+    _seed_baseline(db, ["510300", "510310", "510050"], amount_per_min=5_000_000.0)
+    det = AnomalyDetector(db)
+
+    t0 = datetime(2026, 12, 25, 10, 20, 0, tzinfo=SH_TZ)
+    det.process_quotes(
+        [
+            _q("510300", "300华泰", "HS300", 4.000, 100_000_000.0),
+            _q("510310", "300易方达", "HS300", 4.000, 100_000_000.0),
+            _q("510050", "50ETF", "SSE50", 3.000, 100_000_000.0),
+        ],
+        {},
+        "tencent",
+        now=t0,
+    )
+
+    t1 = t0 + timedelta(seconds=24)
+    a1 = det.process_quotes(
+        [
+            _q("510300", "300华泰", "HS300", 4.016, 106_000_000.0),
+            _q("510310", "300易方达", "HS300", 4.016, 106_000_000.0),
+            _q("510050", "50ETF", "SSE50", 3.012, 106_000_000.0),
+        ],
+        {},
+        "tencent",
+        now=t1,
+    )
+    assert len(a1) == 1
+    assert a1[0].category == "FAST_RESONANCE"
+    assert a1[0].index_group == "ALL"
+
+    # Next 3s poll still within 60s window -> must NOT emit duplicate HS300 group resonance!
+    t2 = t1 + timedelta(seconds=3)
+    a2 = det.process_quotes(
+        [
+            _q("510300", "300华泰", "HS300", 4.017, 107_000_000.0),
+            _q("510310", "300易方达", "HS300", 4.017, 107_000_000.0),
+            _q("510050", "50ETF", "SSE50", 3.013, 107_000_000.0),
+        ],
+        {},
+        "tencent",
+        now=t2,
+    )
+    assert a2 == []
+
+
+def test_opposite_sign_60s_does_not_inflate_slope_and_mutual_cooldown_dedups_tracks(tmp_path: Path) -> None:
+    """
+    1) A -1.2% drop followed by a mild +0.35% 30s bounce (pct_60s still negative) must stay WARN, not falsely upgrade to STRONG;
+    2) Same-direction FAST_SINGLE refreshes SINGLE WARN cooldown so a volume WARN 10s later does not double-notify;
+    3) Track B volume signal with modest +0.25% 30s move overrides prior 5m drift via short-window direction classifier.
+    """
+    db = Database(tmp_path / "slope_mutual.db")
+    _seed_baseline(db, ["510300", "510050"], amount_per_min=5_000_000.0)
+    det = AnomalyDetector(db)
+
+    t0 = datetime(2026, 12, 25, 10, 15, 0, tzinfo=SH_TZ)
+    # 510300 starts at 4.050, drops to 4.000 at t0+36s (-1.23%), then mild bounce to 4.014 at t0+60s (+0.35% 30s, -0.89% 60s)
+    det.process_quotes([_q("510300", "300ETF", "HS300", 4.050, 100_000_000.0)], {}, "tencent", now=t0)
+    det.process_quotes(
+        [_q("510300", "300ETF", "HS300", 4.000, 102_000_000.0)], {}, "tencent", now=t0 + timedelta(seconds=36)
+    )
+    # Bounce with 4x 30s volume (+800w in 24s vs 200w base) -> if opposite-sign pct_60s inflated slope_ratio to 1.97, it would falsely become STRONG
+    a_bounce = det.process_quotes(
+        [_q("510300", "300ETF", "HS300", 4.014, 110_000_000.0)], {}, "tencent", now=t0 + timedelta(seconds=60)
+    )
+    assert len(a_bounce) == 1
+    assert a_bounce[0].category == "FAST_SINGLE"
+    assert a_bounce[0].direction == "BUY"
+    assert a_bounce[0].level == "WARN"
+    assert a_bounce[0].metrics["slope_ratio"] < 1.5
+
+    # 10s later: 510300 hits volume WARN threshold (1m >= 2500w & >= 4.5x) in same BUY direction -> suppressed by mutual cooldown!
+    a_vol_dup = det.process_quotes(
+        [_q("510300", "300ETF", "HS300", 4.015, 130_000_000.0)], {}, "tencent", now=t0 + timedelta(seconds=70)
+    )
+    assert a_vol_dup == []
+
+    # Track B short-window direction override without fast trigger:
+    # 510050 drifts -0.4% over 4m, then rises +0.26% in 24s (below 0.30% fast threshold) with 1m 5x volume -> Track B SINGLE BUY
+    t_b0 = datetime(2026, 12, 25, 10, 20, 0, tzinfo=SH_TZ)
+    det.process_quotes([_q("510050", "50ETF", "SSE50", 3.012, 100_000_000.0, pre_close=3.0)], {}, "tencent", now=t_b0)
+    det.process_quotes(
+        [_q("510050", "50ETF", "SSE50", 3.000, 105_000_000.0, pre_close=3.0)],
+        {},
+        "tencent",
+        now=t_b0 + timedelta(seconds=240),
+    )
+    a_track_b = det.process_quotes(
+        [_q("510050", "50ETF", "SSE50", 3.008, 132_000_000.0, pre_close=3.0)],
+        {},
+        "tencent",
+        now=t_b0 + timedelta(seconds=264),
+    )
+    assert len(a_track_b) == 1
+    assert a_track_b[0].category == "SINGLE"
+    assert a_track_b[0].direction == "BUY"
+

@@ -138,6 +138,13 @@ class FastSignalMatch:
     reason: str
 
 
+@dataclass
+class VolumeSignalMatch:
+    level: Literal["WARN", "STRONG"]
+    direction: str
+    pct_5m: float
+
+
 class AnomalyDetector:
     """
     国家队宽基 ETF 盘中双轨异动与多标的共振检测引擎：
@@ -593,7 +600,8 @@ class AnomalyDetector:
             trigger_window: Literal["30s", "60s"] = "30s"
             trigger_pct = q.pct_30s
             threshold_pct = th_30s
-            slope_ratio = max(r30, r60)
+            same_sign_60s = (q.pct_30s > 0 and q.pct_60s > 0) or (q.pct_30s < 0 and q.pct_60s < 0)
+            slope_ratio = max(r30, r60) if same_sign_60s else r30
         elif r60 >= 1.0:
             trigger_window = "60s"
             trigger_pct = q.pct_60s
@@ -677,13 +685,71 @@ class AnomalyDetector:
         self._cooldowns[key] = now
 
     def _mark_single_direction_cooldowns(
-        self, code: str, direction: str, now: datetime, *, include_strong: bool = True
+        self, code: str, direction: str, now: datetime, *, include_strong: bool
     ) -> None:
-        self._mark_fired(f"FAST:{code}:{direction}", now)
+        self._mark_fired(f"FAST:{code}:{direction}:WARN", now)
         self._mark_fired(f"SINGLE:{code}:{direction}:WARN", now)
         if include_strong:
-            self._mark_fired(f"FAST_STRONG:{code}:{direction}", now)
+            self._mark_fired(f"FAST:{code}:{direction}:STRONG", now)
             self._mark_fired(f"SINGLE:{code}:{direction}:STRONG", now)
+
+    def _can_fire_single(
+        self,
+        track_prefix: Literal["FAST", "SINGLE"],
+        code: str,
+        direction: str,
+        level: Literal["WARN", "STRONG"],
+        cooldown_min: float,
+        strong_cd: float,
+        now: datetime,
+    ) -> bool:
+        if not self._can_fire(f"{track_prefix}:{code}:{direction}:{level}", cooldown_min, now):
+            return False
+        if level == "WARN" and not self._can_fire(
+            f"{track_prefix}:{code}:{direction}:STRONG", strong_cd, now
+        ):
+            return False
+        return True
+
+    def _try_emit_resonance(
+        self,
+        *,
+        cd_key: str,
+        extra_cd_keys: list[str] | None,
+        strong_cd: float,
+        now: datetime,
+        trade_date: str,
+        direction: str,
+        category: Literal["FAST_RESONANCE", "GROUP_RESONANCE", "CROSS_RESONANCE"],
+        index_group: str,
+        signal_track: Literal["fast", "volume"],
+        trigs: list[ActiveTrigger],
+        title: str,
+        summary_builder: Any,
+        groups: list[str] | None,
+        resonance_covered: set[tuple[str, str]],
+    ) -> AlertRecord | None:
+        if not self._can_fire(cd_key, strong_cd, now):
+            return None
+        self._mark_fired(cd_key, now)
+        for k in extra_cd_keys or []:
+            self._mark_fired(k, now)
+        for t in trigs:
+            resonance_covered.add((t.code, direction))
+            self._mark_single_direction_cooldowns(t.code, direction, now, include_strong=True)
+        metrics = self._build_resonance_metrics(trigs, signal_track=signal_track, groups=groups)
+        return AlertRecord(
+            ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+            trade_date=trade_date,
+            level="STRONG",
+            direction=direction,  # type: ignore[arg-type]
+            category=category,
+            index_group=index_group,
+            codes=[t.code for t in trigs],
+            title=title,
+            summary=summary_builder(metrics),
+            metrics=metrics,
+        )
 
     def _build_single_metrics(
         self,
@@ -815,7 +881,7 @@ class AnomalyDetector:
 
         new_alerts: list[AlertRecord] = []
         fast_single_candidates: dict[str, tuple[RealtimeQuote, FastSignalMatch, float]] = {}
-        vol_single_candidates: dict[str, tuple[RealtimeQuote, str, str, float]] = {}
+        vol_single_candidates: dict[str, tuple[RealtimeQuote, VolumeSignalMatch]] = {}
 
         for q in quotes:
             has_valid_quote = q.price > 0 and q.amount > 0
@@ -939,13 +1005,16 @@ class AnomalyDetector:
                 or (q.vol_ratio_1m >= warn_r1 and q.amount_1m_wan >= min_amt_1m)
             )
 
-            vol_level: str | None = (
+            vol_level: Literal["WARN", "STRONG"] | None = (
                 "STRONG" if is_strong_single else ("WARN" if is_warn_single else None)
             )
             if vol_level is not None:
                 vol_dir = q.signal_direction
                 self._recent_triggers[q.code] = self._make_trigger(q, now, vol_dir)
-                vol_single_candidates[q.code] = (q, vol_level, vol_dir, pct_5m)
+                vol_single_candidates[q.code] = (
+                    q,
+                    VolumeSignalMatch(level=vol_level, direction=vol_dir, pct_5m=pct_5m),
+                )
 
             # 实时快照级别取双轨最高级别
             if (fast_match and fast_match.level == "STRONG") or vol_level == "STRONG":
@@ -955,86 +1024,77 @@ class AnomalyDetector:
             else:
                 q.signal_level = "NORMAL"
 
-        resonance_codes_covered: set[str] = set()
+        resonance_covered: set[tuple[str, str]] = set()
 
         # -------- 优先检测 1：极速共振聚合（同轮或 60s 内多只同步急拉/急跌） --------
         if evaluate_alerts and self._recent_fast_triggers:
-            fast_cross_covered: set[str] = set()
+            fast_cross_covered: set[tuple[str, str]] = set()
             fast_by_dir: dict[str, list[ActiveTrigger]] = {}
             for trig in self._recent_fast_triggers.values():
                 fast_by_dir.setdefault(trig.direction, []).append(trig)
 
-            # 1a) 跨指数极速共振（>= 3 只且跨 >= 2 组）优先合并为单张全池强卡
+            # 1a) 跨指数极速共振（>= 3 只且跨 >= 2 组）优先合并为单张全池强卡，并同步冷却涉及组的同组共振键
             for direction, trigs in fast_by_dir.items():
                 groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
-                    cd_key = f"FAST_RES:CROSS:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
+                    dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    al = self._try_emit_resonance(
+                        cd_key=f"FAST_RES:CROSS:{direction}",
+                        extra_cd_keys=[f"FAST_RES:GROUP:{g}:{direction}" for g in groups],
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="FAST_RESONANCE",
+                        index_group="ALL",
+                        signal_track="fast",
+                        trigs=trigs,
+                        title=f"【极速共振·全池】{len(trigs)}只宽基{dir_cn}",
+                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn: (
+                            f"覆盖 {', '.join(g)} 共 {n} 只宽基同步{d}，"
+                            f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%，"
+                            f"1分钟合计成交 {m['total_1m_yi']:.2f} 亿元。"
+                        ),
+                        groups=groups,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
                         for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            fast_cross_covered.add(t.code)
-                            self._mark_single_direction_cooldowns(t.code, direction, now)
-                        dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
-                        metrics = self._build_resonance_metrics(
-                            trigs, signal_track="fast", groups=groups
-                        )
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="FAST_RESONANCE",
-                                index_group="ALL",
-                                codes=[t.code for t in trigs],
-                                title=f"【极速共振·全池】{len(trigs)}只宽基{dir_cn}",
-                                summary=(
-                                    f"覆盖 {', '.join(groups)} 共 {len(trigs)} 只宽基同步{dir_cn}，"
-                                    f"平均 30s 涨跌 {metrics['avg_pct_30s']:+.2f}%，"
-                                    f"1分钟合计成交 {metrics['total_1m_yi']:.2f} 亿元。"
-                                ),
-                                metrics=metrics,
-                            )
-                        )
+                            fast_cross_covered.add((t.code, direction))
 
             # 1b) 同指数极速共振（>= 2 只同组同向，未被全池极速共振覆盖的标的）
             fast_by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
             for trig in self._recent_fast_triggers.values():
-                if trig.code in fast_cross_covered:
+                if (trig.code, trig.direction) in fast_cross_covered:
                     continue
                 fast_by_group_dir.setdefault((trig.index_group, trig.direction), []).append(trig)
 
             for (grp, direction), trigs in fast_by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
-                    cd_key = f"FAST_RES:GROUP:{grp}:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
-                        for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            self._mark_single_direction_cooldowns(t.code, direction, now)
-                        dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
-                        metrics = self._build_resonance_metrics(trigs, signal_track="fast")
-                        names_str = " / ".join(
-                            f"{t.name}({t.pct_30s:+.2f}%)" for t in trigs
-                        )
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="FAST_RESONANCE",
-                                index_group=grp,
-                                codes=[t.code for t in trigs],
-                                title=f"【极速共振·{grp}】{len(trigs)}只{dir_cn}",
-                                summary=(
-                                    f"60秒内 {grp} 组 {len(trigs)} 只核心宽基{dir_cn}，"
-                                    f"平均 30s 涨跌 {metrics['avg_pct_30s']:+.2f}%：{names_str}"
-                                ),
-                                metrics=metrics,
-                            )
-                        )
+                    dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    names_str = " / ".join(f"{t.name}({t.pct_30s:+.2f}%)" for t in trigs)
+                    al = self._try_emit_resonance(
+                        cd_key=f"FAST_RES:GROUP:{grp}:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="FAST_RESONANCE",
+                        index_group=grp,
+                        signal_track="fast",
+                        trigs=trigs,
+                        title=f"【极速共振·{grp}】{len(trigs)}只{dir_cn}",
+                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, ns=names_str: (
+                            f"60秒内 {g} 组 {n} 只核心宽基{d}，"
+                            f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%：{ns}"
+                        ),
+                        groups=None,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
 
         # -------- 优先检测 2：国家队放量共振（轨道 B，180s 聚合窗） --------
         if evaluate_alerts and self._recent_triggers:
@@ -1044,32 +1104,29 @@ class AnomalyDetector:
 
             for (grp, direction), trigs in by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
-                    cd_key = f"GROUP_RES:{grp}:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
-                        for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            self._mark_single_direction_cooldowns(t.code, direction, now)
-                        dir_cn = {"BUY": "护盘扫货", "SELL": "派发降温"}.get(direction, "巨量分歧")
-                        metrics = self._build_resonance_metrics(trigs, signal_track="volume")
-                        names_str = " / ".join(f"{t.name}({t.peak_vol_ratio}x)" for t in trigs)
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="GROUP_RESONANCE",
-                                index_group=grp,
-                                codes=[t.code for t in trigs],
-                                title=f"【国家队指纹·同指数强共振】{grp} {len(trigs)}只同步{dir_cn}",
-                                summary=(
-                                    f"3分钟内 {grp} 组 {len(trigs)} 只核心 ETF 同步爆量（{dir_cn}），"
-                                    f"5分钟合计成交 {metrics['total_5m_yi']} 亿元：{names_str}"
-                                ),
-                                metrics=metrics,
-                            )
-                        )
+                    dir_cn = {"BUY": "护盘扫货", "SELL": "派发降温"}.get(direction, "巨量分歧")
+                    names_str = " / ".join(f"{t.name}({t.peak_vol_ratio}x)" for t in trigs)
+                    al = self._try_emit_resonance(
+                        cd_key=f"GROUP_RES:{grp}:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="GROUP_RESONANCE",
+                        index_group=grp,
+                        signal_track="volume",
+                        trigs=trigs,
+                        title=f"【国家队指纹·同指数强共振】{grp} {len(trigs)}只同步{dir_cn}",
+                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, ns=names_str: (
+                            f"3分钟内 {g} 组 {n} 只核心 ETF 同步爆量（{d}），"
+                            f"5分钟合计成交 {m['total_5m_yi']} 亿元：{ns}"
+                        ),
+                        groups=None,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
 
             by_dir: dict[str, list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
@@ -1077,44 +1134,36 @@ class AnomalyDetector:
             for direction, trigs in by_dir.items():
                 groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
-                    cd_key = f"CROSS_RES:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
-                        for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            self._mark_single_direction_cooldowns(t.code, direction, now)
-                        dir_cn = {"BUY": "全面护盘扫货", "SELL": "全面派发降温"}.get(
-                            direction, "全市场放量分歧"
-                        )
-                        metrics = self._build_resonance_metrics(
-                            trigs, signal_track="volume", groups=groups
-                        )
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="CROSS_RESONANCE",
-                                index_group="ALL",
-                                codes=[t.code for t in trigs],
-                                title=f"【全池跨宽基强共振】{len(trigs)}只宽基同步{dir_cn}",
-                                summary=(
-                                    f"覆盖 {', '.join(groups)} 共 {len(trigs)} 只核心宽基同步异动，"
-                                    f"5分钟合计成交 {metrics['total_5m_yi']} 亿元。"
-                                ),
-                                metrics=metrics,
-                            )
-                        )
+                    dir_cn = {"BUY": "全面护盘扫货", "SELL": "全面派发降温"}.get(
+                        direction, "全市场放量分歧"
+                    )
+                    al = self._try_emit_resonance(
+                        cd_key=f"CROSS_RES:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="CROSS_RESONANCE",
+                        index_group="ALL",
+                        signal_track="volume",
+                        trigs=trigs,
+                        title=f"【全池跨宽基强共振】{len(trigs)}只宽基同步{dir_cn}",
+                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn: (
+                            f"覆盖 {', '.join(g)} 共 {n} 只核心宽基同步异动，"
+                            f"5分钟合计成交 {m['total_5m_yi']} 亿元。"
+                        ),
+                        groups=groups,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
 
-        # -------- 单只信号发射（双轨去重 + 方向隔离冷却） --------
+        # -------- 单只信号发射（双轨去重 + 按方向严格隔离冷却） --------
         all_single_codes = list(
             dict.fromkeys([*fast_single_candidates.keys(), *vol_single_candidates.keys()])
         )
         for code in all_single_codes:
-            if code in resonance_codes_covered:
-                continue
-
             fast_entry = fast_single_candidates.get(code)
             vol_entry = vol_single_candidates.get(code)
 
@@ -1122,29 +1171,21 @@ class AnomalyDetector:
             choose_fast = fast_entry is not None and (
                 vol_entry is None
                 or fast_entry[1].level == "STRONG"
-                or vol_entry[1] != "STRONG"
+                or vol_entry[1].level != "STRONG"
             )
 
             if choose_fast and fast_entry is not None:
                 q, match, pct_5m = fast_entry
-                cd_key = (
-                    f"FAST_STRONG:{q.code}:{match.direction}"
-                    if match.level == "STRONG"
-                    else f"FAST:{q.code}:{match.direction}"
-                )
-                cd_time = strong_cd if match.level == "STRONG" else fast_cd
-                if not self._can_fire(cd_key, cd_time, now):
+                if (q.code, match.direction) in resonance_covered:
                     continue
-                if match.level == "WARN" and not self._can_fire(
-                    f"FAST_STRONG:{q.code}:{match.direction}", strong_cd, now
+                cd_time = strong_cd if match.level == "STRONG" else fast_cd
+                if not self._can_fire_single(
+                    "FAST", q.code, match.direction, match.level, cd_time, strong_cd, now
                 ):
                     continue
-
-                self._mark_fired(cd_key, now)
-                # 同向刷新单只放量冷却，避免同一波行情几秒后重复推送
-                self._mark_fired(f"SINGLE:{q.code}:{match.direction}:WARN", now)
-                if match.level == "STRONG":
-                    self._mark_fired(f"SINGLE:{q.code}:{match.direction}:STRONG", now)
+                self._mark_single_direction_cooldowns(
+                    q.code, match.direction, now, include_strong=(match.level == "STRONG")
+                )
 
                 action_cn = "极速急拉" if match.direction == "BUY" else "极速急跌"
                 win_cn = "30秒" if match.trigger_window == "30s" else "60秒"
@@ -1182,24 +1223,31 @@ class AnomalyDetector:
                     )
                 )
             elif vol_entry is not None:
-                q, lvl, direction, pct_5m = vol_entry
-                cd_key = f"SINGLE:{q.code}:{direction}:{lvl}"
-                cd_time = strong_cd if lvl == "STRONG" else warn_cd
-                if not self._can_fire(cd_key, cd_time, now):
+                q, vol_match = vol_entry
+                if (q.code, vol_match.direction) in resonance_covered:
                     continue
-                if lvl == "WARN" and not self._can_fire(
-                    f"SINGLE:{q.code}:{direction}:STRONG", strong_cd, now
+                cd_time = strong_cd if vol_match.level == "STRONG" else warn_cd
+                if not self._can_fire_single(
+                    "SINGLE",
+                    q.code,
+                    vol_match.direction,
+                    vol_match.level,
+                    cd_time,
+                    strong_cd,
+                    now,
                 ):
                     continue
+                self._mark_single_direction_cooldowns(
+                    q.code,
+                    vol_match.direction,
+                    now,
+                    include_strong=(vol_match.level == "STRONG"),
+                )
 
-                self._mark_fired(cd_key, now)
-                # 同向刷新快信号冷却，避免同一波放量行情重复推送
-                self._mark_fired(f"FAST:{q.code}:{direction}", now)
-                if lvl == "STRONG":
-                    self._mark_fired(f"FAST_STRONG:{q.code}:{direction}", now)
-
-                dir_cn = {"BUY": "偏买/护盘", "SELL": "偏卖/派发"}.get(direction, "放量分歧")
-                tag = "极端爆量强告警" if lvl == "STRONG" else "单只放量异动"
+                dir_cn = {"BUY": "偏买/护盘", "SELL": "偏卖/派发"}.get(
+                    vol_match.direction, "放量分歧"
+                )
+                tag = "极端爆量强告警" if vol_match.level == "STRONG" else "单只放量异动"
                 flow_5m_text = (
                     f"{q.flow_delta_5m_wan:+.0f} 万" if q.flow_delta_5m_wan is not None else "不可用"
                 )
@@ -1211,8 +1259,8 @@ class AnomalyDetector:
                     AlertRecord(
                         ts=now.strftime("%Y-%m-%d %H:%M:%S"),
                         trade_date=trade_date,
-                        level=lvl,  # type: ignore[arg-type]
-                        direction=direction,  # type: ignore[arg-type]
+                        level=vol_match.level,
+                        direction=vol_match.direction,  # type: ignore[arg-type]
                         category="SINGLE",
                         index_group=q.index_group,
                         codes=[q.code],
@@ -1226,7 +1274,7 @@ class AnomalyDetector:
                             q,
                             trade_date=trade_date,
                             now=now,
-                            pct_5m=pct_5m,
+                            pct_5m=vol_match.pct_5m,
                             signal_track="volume",
                             trigger_reason=reason,
                         ),
