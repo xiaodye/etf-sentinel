@@ -12,6 +12,8 @@ FROM nginx:1.27-alpine
 
 ENV TZ=Asia/Shanghai
 
+RUN apk add --no-cache tzdata
+
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=web-builder /web/dist/client /usr/share/nginx/html
 
