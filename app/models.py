@@ -66,6 +66,10 @@ class RealtimeQuote(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     # 运行时由 detector 填充的短时指标
+    pct_30s: float = 0.0
+    pct_60s: float = 0.0
+    amount_30s_wan: float = 0.0
+    vol_ratio_30s: float = 0.0
     amount_1m_wan: float = 0.0
     amount_5m_wan: float = 0.0
     vol_ratio_1m: float = 0.0
@@ -83,7 +87,14 @@ class AlertRecord(BaseModel):
     trade_date: str
     level: Literal["WARN", "STRONG", "HEALTH"]
     direction: Literal["BUY", "SELL", "NEUTRAL"]
-    category: Literal["SINGLE", "GROUP_RESONANCE", "CROSS_RESONANCE", "SYSTEM"]
+    category: Literal[
+        "SINGLE",
+        "GROUP_RESONANCE",
+        "CROSS_RESONANCE",
+        "FAST_SINGLE",
+        "FAST_RESONANCE",
+        "SYSTEM",
+    ]
     index_group: str = ""
     codes: list[str] = Field(default_factory=list)
     title: str

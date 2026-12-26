@@ -599,10 +599,13 @@ class SentinelService:
             # 处理新产生的盘中异动告警
             thresholds = self.db.get_thresholds()
             for al in alerts:
-                should_push = (
-                    (al.level == "STRONG" and thresholds.get("enable_strong_push", True))
-                    or (al.level == "WARN" and thresholds.get("enable_warn_push", True))
-                )
+                if al.category in ("FAST_SINGLE", "FAST_RESONANCE"):
+                    should_push = bool(thresholds.get("enable_fast_push", True))
+                else:
+                    should_push = (
+                        (al.level == "STRONG" and bool(thresholds.get("enable_strong_push", True)))
+                        or (al.level == "WARN" and bool(thresholds.get("enable_warn_push", True)))
+                    )
                 if muted:
                     al.pushed = False
                     al.push_error = "muted"

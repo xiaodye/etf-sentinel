@@ -4,7 +4,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from app.calendar_cn import (
     classify_intraday_minute_slot,
@@ -12,6 +12,7 @@ from app.calendar_cn import (
     now_cn,
     recent_trading_minute_labels,
 )
+from app.config import LARGE_CAP_GROUPS
 from app.db import Database
 from app.models import AlertRecord, RealtimeQuote
 
@@ -88,34 +89,84 @@ class ActiveTrigger:
     name: str
     index_group: str
     direction: str              # BUY / SELL / NEUTRAL
+    pct_30s: float
+    pct_60s: float
+    vol_ratio_30s: float
+    vol_ratio_1m: float
     vol_ratio_5m: float
+    amount_30s_wan: float
+    amount_1m_wan: float
     amount_5m_wan: float
     rel_premium_pct: float
     pct_chg: float
     flow_delta_5m_wan: float | None
 
+    @property
+    def peak_vol_ratio(self) -> float:
+        return max(self.vol_ratio_5m, self.vol_ratio_1m, self.vol_ratio_30s)
+
+    def to_metric_item(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "name": self.name,
+            "index_group": self.index_group,
+            "pct_30s": self.pct_30s,
+            "pct_60s": self.pct_60s,
+            "pct_chg": self.pct_chg,
+            "vol_ratio": self.peak_vol_ratio,
+            "vol_ratio_30s": self.vol_ratio_30s,
+            "vol_ratio_1m": self.vol_ratio_1m,
+            "vol_ratio_5m": self.vol_ratio_5m,
+            "amount_30s_wan": self.amount_30s_wan,
+            "amount_1m_wan": self.amount_1m_wan,
+            "amount_5m_wan": self.amount_5m_wan,
+            "rel_premium_pct": self.rel_premium_pct,
+            "flow_delta_5m_wan": self.flow_delta_5m_wan,
+        }
+
+
+@dataclass
+class FastSignalMatch:
+    level: Literal["WARN", "STRONG"]
+    direction: Literal["BUY", "SELL"]
+    trigger_window: Literal["30s", "60s"]
+    trigger_pct: float
+    threshold_pct: float
+    slope_ratio: float
+    short_vol_ratio: float
+    no_baseline: bool
+    reason: str
+
+
+@dataclass
+class VolumeSignalMatch:
+    level: Literal["WARN", "STRONG"]
+    direction: str
+    pct_5m: float
+
 
 class AnomalyDetector:
     """
-    国家队宽基 ETF 盘中异动与多标的共振检测引擎：
-    - 维护当日分钟成交额滚动窗口 + 历史 10 日同时段基线缓存
-    - 双向识别：护盘扫货（BUY） vs 派发降温（SELL）
-    - 分级触发：单只异动提示（WARN） vs 同指数/跨指数多只共振强信号（STRONG）
-    - 内置开盘前 5 分钟降敏、分级冷却期与全局静音控制
+    国家队宽基 ETF 盘中双轨异动与多标的共振检测引擎：
+    - 轨道 A（极速急拉/急跌）：30s 极速窗 + 60s 确认窗，按大盘/高弹性分层斜率阈值 + 轻量化量比/低保底成交额
+    - 轨道 B（放量与共振）：1m/5m 历史同时段基线放量 + 相对指数溢价 + 主力流与五档盘口共振
+    - 短窗优先多空分类，方向隔离冷却支持 V 型反转即时穿透，开盘前 3m/5m 独立降敏
     """
 
     def __init__(self, db: Database) -> None:
         self.db = db
         self._current_date: str = ""
-        # code -> deque[TickSample] (保留近 10 分钟快照)
+        # code -> deque[TickSample] (保留近 15 分钟快照，3s 轮询约 300 条)
         self._ticks: dict[str, deque[TickSample]] = {}
         # code -> MinuteBaseline (历史同时段均值 + 可用基线天数)
         self._baselines: dict[str, MinuteBaseline] = {}
         # code -> 当日盘中分钟累加器
         self._minute_acc: dict[str, MinuteBarAccumulator] = {}
-        # 近期触发池（用于共振窗口聚合）
+        # 近期放量触发池（用于 180s 放量共振窗口聚合）
         self._recent_triggers: dict[str, ActiveTrigger] = {}
-        # 冷却时间戳 key -> datetime
+        # 近期极速触发池（用于 60s 极速共振窗口聚合）
+        self._recent_fast_triggers: dict[str, ActiveTrigger] = {}
+        # 冷却时间戳 key -> datetime（均按 BUY/SELL 方向隔离）
         self._cooldowns: dict[str, datetime] = {}
         # 当日最后一次有效东财主力流缓存（跨日清空，供熔断期看板展示并标记 stale）
         self._last_valid_main_flow: dict[str, CachedMainFlow] = {}
@@ -144,6 +195,7 @@ class AnomalyDetector:
             self._baselines.clear()
             self._minute_acc.clear()
             self._recent_triggers.clear()
+            self._recent_fast_triggers.clear()
             self._cooldowns.clear()
             self._last_valid_main_flow.clear()
 
@@ -231,7 +283,6 @@ class AnomalyDetector:
 
         acc = self._minute_acc.get(q.code)
         if acc is None:
-            # 早盘 09:30 集合竞价累计成交额从 0 起算，避免丢弃开盘竞价首棒
             start_amt = 0.0 if slot_hhmm == "09:30" else q.amount
             start_vol = 0.0 if slot_hhmm == "09:30" else q.volume
             acc = self._open_minute_acc(q, slot_hhmm, start_amt, start_vol)
@@ -270,7 +321,6 @@ class AnomalyDetector:
         if len(samples) < 2:
             return WindowDelta()
         latest = samples[-1]
-        # 仅回溯与最新采样同源的连续后缀，防止腾讯与新浪主备切换时跨源累计成交额相减制造假尖峰
         same_src: list[TickSample] = []
         for s in reversed(samples):
             if s.quote_source != latest.quote_source:
@@ -315,6 +365,73 @@ class AnomalyDetector:
             outer_inner_lots=oi_delta,
             elapsed_sec=elapsed,
         )
+
+    def _build_chart_points(
+        self,
+        code: str,
+        trade_date: str,
+        now: datetime,
+        latest_price: float,
+        dq: deque[TickSample],
+    ) -> list[dict[str, Any]]:
+        """
+        打包近 20–30 分钟分时走势点列（融合 DB 分钟线 + 最近 3 分钟高频 3 秒级采样抽稀），
+        总点数控制在 <= 45 个，时间严格递增，无零价或空值脏点。
+        """
+        hf_cutoff = now - timedelta(seconds=180)
+        latest_src = dq[-1].quote_source if dq else ""
+        recent_ticks: list[TickSample] = []
+        for s in reversed(dq):
+            if s.ts < hf_cutoff:
+                break
+            if latest_src and s.quote_source != latest_src:
+                break
+            if s.price > 0:
+                recent_ticks.append(s)
+        recent_ticks.reverse()
+
+        kept_ticks: list[TickSample] = []
+        if recent_ticks:
+            if len(recent_ticks) <= 15:
+                kept_ticks = list(recent_ticks)
+            else:
+                min_idx = min(range(len(recent_ticks)), key=lambda i: recent_ticks[i].price)
+                max_idx = max(range(len(recent_ticks)), key=lambda i: recent_ticks[i].price)
+                must_keep = {0, len(recent_ticks) - 1, min_idx, max_idx}
+                last_kept_ts: datetime | None = None
+                for idx, tick in enumerate(recent_ticks):
+                    if idx in must_keep or last_kept_ts is None or (tick.ts - last_kept_ts).total_seconds() >= 15:
+                        kept_ticks.append(tick)
+                        last_kept_ts = tick.ts
+
+        hf_start_hhmm = kept_ticks[0].ts.strftime("%H:%M") if kept_ticks else now.strftime("%H:%M")
+
+        raw_bars = self.db.get_intraday_bars(code, trade_date)
+        hist_bars = [
+            b
+            for b in raw_bars
+            if float(b.get("close_price") or 0.0) > 0 and str(b.get("hhmm") or "") < hf_start_hhmm
+        ][-30:]
+
+        max_total = 45
+        max_hist = max(0, max_total - max(1, len(kept_ticks)))
+        if len(hist_bars) > max_hist and max_hist > 0:
+            if max_hist == 1:
+                hist_bars = [hist_bars[-1]]
+            else:
+                step = (len(hist_bars) - 1) / (max_hist - 1)
+                indices = sorted({round(i * step) for i in range(max_hist)})
+                hist_bars = [hist_bars[i] for i in indices]
+
+        points_by_time: dict[str, float] = {}
+        for b in hist_bars:
+            points_by_time[str(b["hhmm"])] = round(float(b["close_price"]), 4)
+        for tick in kept_ticks:
+            points_by_time[tick.ts.strftime("%H:%M:%S")] = round(float(tick.price), 4)
+        if not kept_ticks and latest_price > 0:
+            points_by_time[now.strftime("%H:%M:%S")] = round(float(latest_price), 4)
+
+        return [{"time": t, "price": points_by_time[t]} for t in sorted(points_by_time.keys())]
 
     def _sync_main_flow_display(
         self, q: RealtimeQuote, raw_live_main: float | None, now: datetime
@@ -380,46 +497,68 @@ class AnomalyDetector:
         bid5_wan: float,
         ask5_wan: float,
         thresholds: dict[str, Any],
+        *,
+        price_delta_30s: float = 0.0,
+        price_delta_60s: float = 0.0,
     ) -> str:
         """
-        多因子投票判定方向：护盘扫货 (BUY) vs 派发降温 (SELL) vs 巨量分歧 (NEUTRAL)
-        缺失因子（None）自动弃权，得分为 0
+        短窗优先的多因子投票分类器：护盘扫货/急拉 (BUY) vs 派发降温/急跌 (SELL) vs 巨量分歧 (NEUTRAL)
+        优先采信 30s 与 60s 短窗价格动量，消除 5 分钟旧走势拖尾；缺失因子（None）自动弃权。
         """
         score = 0.0
         prem_th = float(thresholds.get("premium_threshold_pct", 0.18))
         flow_th = float(thresholds.get("big_flow_5m_wan", 3000.0))
 
-        # 1. 短时价格动能
-        if price_delta_5m >= 0.20:
-            score += 1.5
-        elif price_delta_5m <= -0.20:
-            score -= 1.5
-        elif price_delta_5m >= 0.08:
-            score += 0.6
-        elif price_delta_5m <= -0.08:
-            score -= 0.6
+        # 1. 短窗优先价格动量（30s -> 60s -> 5m 降级）
+        if abs(price_delta_30s) >= 0.12:
+            if price_delta_30s >= 0.25:
+                score += 2.0
+            elif price_delta_30s <= -0.25:
+                score -= 2.0
+            elif price_delta_30s > 0:
+                score += 1.2
+            else:
+                score -= 1.2
+        elif abs(price_delta_60s) >= 0.15:
+            if price_delta_60s >= 0.30:
+                score += 1.8
+            elif price_delta_60s <= -0.30:
+                score -= 1.8
+            elif price_delta_60s > 0:
+                score += 1.0
+            else:
+                score -= 1.0
+        else:
+            if price_delta_5m >= 0.20:
+                score += 1.5
+            elif price_delta_5m <= -0.20:
+                score -= 1.5
+            elif price_delta_5m >= 0.08:
+                score += 0.6
+            elif price_delta_5m <= -0.08:
+                score -= 0.6
 
-        # 2. 相对跟踪指数溢价/折价（大资金扫货最直接的痕迹）
+        # 2. 相对跟踪指数溢价/折价
         if rel_premium_pct >= prem_th:
             score += 1.5
         elif rel_premium_pct <= -prem_th:
             score -= 1.5
 
-        # 3. 东财主力资金流短时变化（东财断连/熔断时 flow_delta_5m_wan 为 None -> 弃权）
+        # 3. 东财主力资金流短时变化（不可用时弃权）
         if flow_delta_5m_wan is not None:
             if flow_delta_5m_wan >= flow_th * 0.5:
                 score += 1.5
             elif flow_delta_5m_wan <= -flow_th * 0.5:
                 score -= 1.5
 
-        # 4. 腾讯内外盘主动买卖差（新浪兜底时 outer_inner_delta 为 None -> 弃权）
+        # 4. 腾讯内外盘主动买卖差（新浪兜底时弃权）
         if outer_inner_delta is not None:
             if outer_inner_delta > 5000:
                 score += 1.0
             elif outer_inner_delta < -5000:
                 score -= 1.0
 
-        # 5. 五档委买/委卖挂单失衡（巨额托单/压单）
+        # 5. 五档委买/委卖挂单失衡
         if bid5_wan > 0 and ask5_wan > 0:
             ratio = bid5_wan / ask5_wan
             if ratio >= 2.2 and bid5_wan >= 2000:
@@ -433,6 +572,109 @@ class AnomalyDetector:
             return "SELL"
         return "NEUTRAL"
 
+    @staticmethod
+    def _evaluate_fast_signal(
+        q: RealtimeQuote,
+        *,
+        eff_base_30s: float,
+        eff_base_1m: float,
+        thresholds: dict[str, Any],
+        fast_guard_mult: float,
+    ) -> FastSignalMatch | None:
+        """评估轨道 A：极速急拉/急跌快信号"""
+        is_large = q.index_group in LARGE_CAP_GROUPS
+        th_30s = (
+            float(thresholds.get("fast_pct_30s_large", 0.30))
+            if is_large
+            else float(thresholds.get("fast_pct_30s_high_beta", 0.50))
+        ) * fast_guard_mult
+        th_60s = (
+            float(thresholds.get("fast_pct_60s_large", 0.45))
+            if is_large
+            else float(thresholds.get("fast_pct_60s_high_beta", 0.75))
+        ) * fast_guard_mult
+
+        r30 = abs(q.pct_30s) / th_30s if th_30s > 0 else 0.0
+        r60 = abs(q.pct_60s) / th_60s if th_60s > 0 else 0.0
+        if r30 >= 1.0:
+            trigger_window: Literal["30s", "60s"] = "30s"
+            trigger_pct = q.pct_30s
+            threshold_pct = th_30s
+            same_sign_60s = (q.pct_30s > 0 and q.pct_60s > 0) or (q.pct_30s < 0 and q.pct_60s < 0)
+            slope_ratio = max(r30, r60) if same_sign_60s else r30
+        elif r60 >= 1.0:
+            trigger_window = "60s"
+            trigger_pct = q.pct_60s
+            threshold_pct = th_60s
+            slope_ratio = r60
+        else:
+            return None
+
+        fast_vol_ratio = float(thresholds.get("fast_vol_ratio", 2.0))
+        fast_min_30s = float(thresholds.get("fast_min_amount_30s_wan", 300.0))
+        fast_min_1m = float(thresholds.get("fast_min_amount_1m_wan", 500.0))
+        has_floor_amt = (q.amount_30s_wan >= fast_min_30s) or (q.amount_1m_wan >= fast_min_1m)
+        if not has_floor_amt:
+            return None
+
+        short_vol_ratio = max(q.vol_ratio_30s, q.vol_ratio_1m)
+        has_short_baseline = (eff_base_30s > 5000.0) or (eff_base_1m > 10000.0)
+        no_baseline = False
+        if has_short_baseline:
+            if short_vol_ratio < fast_vol_ratio:
+                return None
+        else:
+            if slope_ratio < 1.5:
+                return None
+            no_baseline = True
+
+        direction: Literal["BUY", "SELL"] = "BUY" if trigger_pct > 0 else "SELL"
+        is_strong = slope_ratio >= 1.8 and (
+            (not no_baseline and short_vol_ratio >= fast_vol_ratio * 1.5)
+            or (no_baseline and slope_ratio >= 2.2)
+        )
+        level: Literal["WARN", "STRONG"] = "STRONG" if is_strong else "WARN"
+        action_cn = "直线急拉" if direction == "BUY" else "垂直急跌"
+        win_cn = "30秒" if trigger_window == "30s" else "60秒"
+        amt_ref = q.amount_30s_wan if trigger_window == "30s" else q.amount_1m_wan
+        if no_baseline:
+            reason = f"{win_cn}{action_cn} {trigger_pct:+.2f}%（无历史基线保底触发，成交 {amt_ref:.0f} 万）"
+        else:
+            reason = f"{win_cn}{action_cn} {trigger_pct:+.2f}%（短时量比 {short_vol_ratio:.2f}x，成交 {amt_ref:.0f} 万）"
+
+        return FastSignalMatch(
+            level=level,
+            direction=direction,
+            trigger_window=trigger_window,
+            trigger_pct=round(trigger_pct, 3),
+            threshold_pct=round(threshold_pct, 3),
+            slope_ratio=round(slope_ratio, 2),
+            short_vol_ratio=round(short_vol_ratio, 2),
+            no_baseline=no_baseline,
+            reason=reason,
+        )
+
+    @staticmethod
+    def _make_trigger(q: RealtimeQuote, now: datetime, direction: str) -> ActiveTrigger:
+        return ActiveTrigger(
+            ts=now,
+            code=q.code,
+            name=q.name,
+            index_group=q.index_group,
+            direction=direction,
+            pct_30s=q.pct_30s,
+            pct_60s=q.pct_60s,
+            vol_ratio_30s=q.vol_ratio_30s,
+            vol_ratio_1m=q.vol_ratio_1m,
+            vol_ratio_5m=q.vol_ratio_5m,
+            amount_30s_wan=q.amount_30s_wan,
+            amount_1m_wan=q.amount_1m_wan,
+            amount_5m_wan=q.amount_5m_wan,
+            rel_premium_pct=q.rel_premium_pct,
+            pct_chg=q.pct_chg,
+            flow_delta_5m_wan=q.flow_delta_5m_wan,
+        )
+
     def _can_fire(self, key: str, cooldown_min: float, now: datetime) -> bool:
         last = self._cooldowns.get(key)
         if last is None:
@@ -441,6 +683,139 @@ class AnomalyDetector:
 
     def _mark_fired(self, key: str, now: datetime) -> None:
         self._cooldowns[key] = now
+
+    def _mark_single_direction_cooldowns(
+        self, code: str, direction: str, now: datetime, *, include_strong: bool
+    ) -> None:
+        self._mark_fired(f"FAST:{code}:{direction}:WARN", now)
+        self._mark_fired(f"SINGLE:{code}:{direction}:WARN", now)
+        if include_strong:
+            self._mark_fired(f"FAST:{code}:{direction}:STRONG", now)
+            self._mark_fired(f"SINGLE:{code}:{direction}:STRONG", now)
+
+    def _can_fire_single(
+        self,
+        track_prefix: Literal["FAST", "SINGLE"],
+        code: str,
+        direction: str,
+        level: Literal["WARN", "STRONG"],
+        cooldown_min: float,
+        strong_cd: float,
+        now: datetime,
+    ) -> bool:
+        if not self._can_fire(f"{track_prefix}:{code}:{direction}:{level}", cooldown_min, now):
+            return False
+        if level == "WARN" and not self._can_fire(
+            f"{track_prefix}:{code}:{direction}:STRONG", strong_cd, now
+        ):
+            return False
+        return True
+
+    def _try_emit_resonance(
+        self,
+        *,
+        cd_key: str,
+        extra_cd_keys: list[str] | None,
+        strong_cd: float,
+        now: datetime,
+        trade_date: str,
+        direction: str,
+        category: Literal["FAST_RESONANCE", "GROUP_RESONANCE", "CROSS_RESONANCE"],
+        index_group: str,
+        signal_track: Literal["fast", "volume"],
+        trigs: list[ActiveTrigger],
+        title: str,
+        summary_builder: Any,
+        groups: list[str] | None,
+        resonance_covered: set[tuple[str, str]],
+    ) -> AlertRecord | None:
+        if not self._can_fire(cd_key, strong_cd, now):
+            return None
+        self._mark_fired(cd_key, now)
+        for k in extra_cd_keys or []:
+            self._mark_fired(k, now)
+        for t in trigs:
+            resonance_covered.add((t.code, direction))
+            self._mark_single_direction_cooldowns(t.code, direction, now, include_strong=True)
+        metrics = self._build_resonance_metrics(trigs, signal_track=signal_track, groups=groups)
+        return AlertRecord(
+            ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+            trade_date=trade_date,
+            level="STRONG",
+            direction=direction,  # type: ignore[arg-type]
+            category=category,
+            index_group=index_group,
+            codes=[t.code for t in trigs],
+            title=title,
+            summary=summary_builder(metrics),
+            metrics=metrics,
+        )
+
+    def _build_single_metrics(
+        self,
+        q: RealtimeQuote,
+        *,
+        trade_date: str,
+        now: datetime,
+        pct_5m: float,
+        signal_track: Literal["fast", "volume"],
+        trigger_reason: str,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        dq = self._ticks.get(q.code, deque())
+        metrics: dict[str, Any] = {
+            "signal_track": signal_track,
+            "code": q.code,
+            "name": q.name,
+            "price": q.price,
+            "pre_close": q.pre_close,
+            "pct_chg": q.pct_chg,
+            "pct_30s": q.pct_30s,
+            "pct_60s": q.pct_60s,
+            "pct_5m": round(pct_5m, 3),
+            "rel_premium_pct": q.rel_premium_pct,
+            "vol_ratio_30s": q.vol_ratio_30s,
+            "vol_ratio_1m": q.vol_ratio_1m,
+            "vol_ratio_5m": q.vol_ratio_5m,
+            "amount_30s_wan": q.amount_30s_wan,
+            "amount_1m_wan": q.amount_1m_wan,
+            "amount_5m_wan": q.amount_5m_wan,
+            "total_amount_yi": round(q.amount / 1e8, 2),
+            "flow_delta_5m_wan": q.flow_delta_5m_wan,
+            "bid5_amount_wan": q.bid5_amount_wan,
+            "ask5_amount_wan": q.ask5_amount_wan,
+            "trigger_time": now.strftime("%H:%M:%S"),
+            "trigger_reason": trigger_reason,
+            "chart_points": self._build_chart_points(q.code, trade_date, now, q.price, dq),
+        }
+        if extra:
+            metrics.update(extra)
+        return metrics
+
+    @staticmethod
+    def _build_resonance_metrics(
+        trigs: list[ActiveTrigger],
+        *,
+        signal_track: Literal["fast", "volume"],
+        groups: list[str] | None = None,
+    ) -> dict[str, Any]:
+        count = len(trigs)
+        avg_pct_30s = round(sum(t.pct_30s for t in trigs) / count, 3) if count else 0.0
+        avg_pct_60s = round(sum(t.pct_60s for t in trigs) / count, 3) if count else 0.0
+        total_1m_yi = round(sum(t.amount_1m_wan for t in trigs) / 10000.0, 2)
+        total_5m_yi = round(sum(t.amount_5m_wan for t in trigs) / 10000.0, 2)
+        payload: dict[str, Any] = {
+            "signal_track": signal_track,
+            "count": count,
+            "avg_pct_30s": avg_pct_30s,
+            "avg_pct_60s": avg_pct_60s,
+            "total_1m_yi": total_1m_yi,
+            "total_5m_yi": total_5m_yi,
+            "items": [t.to_metric_item() for t in trigs],
+        }
+        if groups is not None:
+            payload["groups"] = groups
+        return payload
 
     def process_quotes(
         self,
@@ -452,7 +827,7 @@ class AnomalyDetector:
         evaluate_alerts: bool = True,
     ) -> list[AlertRecord]:
         """
-        输入一轮实时快照，计算分时量比、大单流向与共振信号，返回本轮新产生的告警列表。
+        输入一轮实时快照，并行计算极速急拉/急跌快信号与国家队放量共振信号，返回本轮新产生的告警列表。
         """
         now = now or now_cn()
         trade_date = now.strftime("%Y-%m-%d")
@@ -462,11 +837,19 @@ class AnomalyDetector:
         thresholds = self.db.get_thresholds()
         lookback_days = int(thresholds.get("baseline_days", 10))
 
-        # 开盘前 N 分钟降敏系数
+        # 轨道 B：开盘前 N 分钟降敏系数（默认 5 分钟）
         open_guard_min = int(thresholds.get("open_guard_minutes", 5))
         open_dt = now.replace(hour=9, minute=30, second=0, microsecond=0)
-        in_open_guard = 0 <= (now - open_dt).total_seconds() < open_guard_min * 60
+        elapsed_from_open = (now - open_dt).total_seconds()
+        in_open_guard = 0 <= elapsed_from_open < open_guard_min * 60
         guard_mult = float(thresholds.get("open_guard_multiplier", 1.8)) if in_open_guard else 1.0
+
+        # 轨道 A：开盘前 3 分钟快信号降敏系数
+        fast_open_guard_min = int(thresholds.get("fast_open_guard_minutes", 3))
+        in_fast_open_guard = 0 <= elapsed_from_open < fast_open_guard_min * 60
+        fast_guard_mult = (
+            float(thresholds.get("fast_open_guard_multiplier", 1.6)) if in_fast_open_guard else 1.0
+        )
 
         warn_r5 = float(thresholds.get("warn_vol_ratio_5m", 3.0)) * guard_mult
         strong_r5 = float(thresholds.get("strong_vol_ratio_5m", 5.0)) * guard_mult
@@ -476,9 +859,11 @@ class AnomalyDetector:
         strong_amt_5m = float(thresholds.get("strong_amount_5m_wan", 15000.0))
         min_amt_1m = float(thresholds.get("min_amount_1m_wan", 2500.0))
         prem_th = float(thresholds.get("premium_threshold_pct", 0.18))
-        warn_cd = float(thresholds.get("warn_cooldown_min", 15))
-        strong_cd = float(thresholds.get("strong_cooldown_min", 10))
+        warn_cd = float(thresholds.get("warn_cooldown_min", 10))
+        strong_cd = float(thresholds.get("strong_cooldown_min", 5))
+        fast_cd = float(thresholds.get("fast_cooldown_min", 4))
         res_window = int(thresholds.get("resonance_window_sec", 180))
+        fast_res_window = int(thresholds.get("fast_resonance_window_sec", 60))
         same_grp_cnt = int(thresholds.get("same_group_resonance_count", 2))
         cross_grp_cnt = int(thresholds.get("cross_group_resonance_count", 3))
 
@@ -488,9 +873,15 @@ class AnomalyDetector:
             for c, t in self._recent_triggers.items()
             if (now - t.ts).total_seconds() <= res_window
         }
+        self._recent_fast_triggers = {
+            c: t
+            for c, t in self._recent_fast_triggers.items()
+            if (now - t.ts).total_seconds() <= fast_res_window
+        }
 
         new_alerts: list[AlertRecord] = []
-        single_candidates: list[tuple[RealtimeQuote, str, str, float]] = []
+        fast_single_candidates: dict[str, tuple[RealtimeQuote, FastSignalMatch, float]] = {}
+        vol_single_candidates: dict[str, tuple[RealtimeQuote, VolumeSignalMatch]] = {}
 
         for q in quotes:
             has_valid_quote = q.price > 0 and q.amount > 0
@@ -514,9 +905,11 @@ class AnomalyDetector:
                         inner_vol=q.inner_vol,
                     )
                 )
+                d30s = self._window_delta(dq, now, 30)
                 d1m = self._window_delta(dq, now, 60)
                 d5m = self._window_delta(dq, now, 300)
             else:
+                d30s = WindowDelta()
                 d1m = WindowDelta()
                 d5m = WindowDelta()
 
@@ -525,10 +918,25 @@ class AnomalyDetector:
             base_1m = self._estimate_baseline_window(baseline.avg_amounts, now, 1)
             base_5m = self._estimate_baseline_window(baseline.avg_amounts, now, 5)
 
-            # 若窗口采样尚不满 60s/300s，按实际经过时间折算基线避免冷启动失真
-            eff_base_1m = base_1m * min(1.0, d1m.elapsed_sec / 60.0) if d1m.elapsed_sec >= 20 else 0.0
-            eff_base_5m = base_5m * min(1.0, d5m.elapsed_sec / 300.0) if d5m.elapsed_sec >= 45 else 0.0
+            # 按实际经过秒数线性折算基线避免冷启动失真（30s 最小有效跨度 12s，1m 最小 20s，5m 最小 45s）
+            eff_base_30s = (
+                base_1m * min(1.0, d30s.elapsed_sec / 60.0) if d30s.elapsed_sec >= 12 else 0.0
+            )
+            eff_base_1m = (
+                base_1m * min(1.0, d1m.elapsed_sec / 60.0) if d1m.elapsed_sec >= 20 else 0.0
+            )
+            eff_base_5m = (
+                base_5m * min(1.0, d5m.elapsed_sec / 300.0) if d5m.elapsed_sec >= 45 else 0.0
+            )
 
+            q.pct_30s = round(d30s.price_pct, 3) if d30s.elapsed_sec >= 12 else 0.0
+            q.pct_60s = round(d1m.price_pct, 3) if d1m.elapsed_sec >= 20 else 0.0
+            q.amount_30s_wan = (
+                round(d30s.amount_yuan / 10000.0, 1) if d30s.elapsed_sec >= 12 else 0.0
+            )
+            q.vol_ratio_30s = (
+                round(d30s.amount_yuan / eff_base_30s, 2) if eff_base_30s > 5000.0 else 0.0
+            )
             q.amount_1m_wan = round(d1m.amount_yuan / 10000.0, 1)
             q.amount_5m_wan = round(d5m.amount_yuan / 10000.0, 1)
             q.vol_ratio_1m = round(d1m.amount_yuan / eff_base_1m, 2) if eff_base_1m > 10000 else 0.0
@@ -554,6 +962,8 @@ class AnomalyDetector:
                     bid5_wan=q.bid5_amount_wan,
                     ask5_wan=q.ask5_amount_wan,
                     thresholds=thresholds,
+                    price_delta_30s=q.pct_30s,
+                    price_delta_60s=q.pct_60s,
                 )
                 if has_valid_quote
                 else "NEUTRAL"
@@ -564,7 +974,23 @@ class AnomalyDetector:
                 q.signal_level = "NORMAL"
                 continue
 
-            # 判定是否触发单只异动或单只极端爆量
+            # -------- 轨道 A：极速急拉/急跌快信号判定 --------
+            fast_match = self._evaluate_fast_signal(
+                q,
+                eff_base_30s=eff_base_30s,
+                eff_base_1m=eff_base_1m,
+                thresholds=thresholds,
+                fast_guard_mult=fast_guard_mult,
+            )
+            if fast_match is not None:
+                # 极速急拉/急跌直接锁定与该笔短窗价格变化一致的方向
+                q.signal_direction = fast_match.direction
+                self._recent_fast_triggers[q.code] = self._make_trigger(
+                    q, now, fast_match.direction
+                )
+                fast_single_candidates[q.code] = (q, fast_match, pct_5m)
+
+            # -------- 轨道 B：国家队放量异动判定 --------
             is_strong_single = (
                 (q.vol_ratio_5m >= strong_r5 and q.amount_5m_wan >= strong_amt_5m)
                 or (q.vol_ratio_1m >= strong_r1 and q.amount_1m_wan >= min_amt_1m * 2.5)
@@ -579,194 +1005,281 @@ class AnomalyDetector:
                 or (q.vol_ratio_1m >= warn_r1 and q.amount_1m_wan >= min_amt_1m)
             )
 
-            if is_strong_single:
+            vol_level: Literal["WARN", "STRONG"] | None = (
+                "STRONG" if is_strong_single else ("WARN" if is_warn_single else None)
+            )
+            if vol_level is not None:
+                vol_dir = q.signal_direction
+                self._recent_triggers[q.code] = self._make_trigger(q, now, vol_dir)
+                vol_single_candidates[q.code] = (
+                    q,
+                    VolumeSignalMatch(level=vol_level, direction=vol_dir, pct_5m=pct_5m),
+                )
+
+            # 实时快照级别取双轨最高级别
+            if (fast_match and fast_match.level == "STRONG") or vol_level == "STRONG":
                 q.signal_level = "STRONG"
-                self._recent_triggers[q.code] = ActiveTrigger(
-                    ts=now,
-                    code=q.code,
-                    name=q.name,
-                    index_group=q.index_group,
-                    direction=direction,
-                    vol_ratio_5m=max(q.vol_ratio_5m, q.vol_ratio_1m),
-                    amount_5m_wan=q.amount_5m_wan,
-                    rel_premium_pct=q.rel_premium_pct,
-                    pct_chg=q.pct_chg,
-                    flow_delta_5m_wan=q.flow_delta_5m_wan,
-                )
-                single_candidates.append((q, "STRONG", direction, pct_5m))
-            elif is_warn_single:
+            elif fast_match is not None or vol_level == "WARN":
                 q.signal_level = "WARN"
-                self._recent_triggers[q.code] = ActiveTrigger(
-                    ts=now,
-                    code=q.code,
-                    name=q.name,
-                    index_group=q.index_group,
-                    direction=direction,
-                    vol_ratio_5m=max(q.vol_ratio_5m, q.vol_ratio_1m),
-                    amount_5m_wan=q.amount_5m_wan,
-                    rel_premium_pct=q.rel_premium_pct,
-                    pct_chg=q.pct_chg,
-                    flow_delta_5m_wan=q.flow_delta_5m_wan,
-                )
-                single_candidates.append((q, "WARN", direction, pct_5m))
             else:
                 q.signal_level = "NORMAL"
 
-        # -------- 优先检测：同指数多只共振（国家队最强指纹） --------
-        resonance_codes_covered: set[str] = set()
+        resonance_covered: set[tuple[str, str]] = set()
+
+        # -------- 优先检测 1：极速共振聚合（同轮或 60s 内多只同步急拉/急跌） --------
+        if evaluate_alerts and self._recent_fast_triggers:
+            fast_cross_covered: set[tuple[str, str]] = set()
+            fast_by_dir: dict[str, list[ActiveTrigger]] = {}
+            for trig in self._recent_fast_triggers.values():
+                fast_by_dir.setdefault(trig.direction, []).append(trig)
+
+            # 1a) 跨指数极速共振（>= 3 只且跨 >= 2 组）优先合并为单张全池强卡，并同步冷却涉及组的同组共振键
+            for direction, trigs in fast_by_dir.items():
+                groups = sorted({t.index_group for t in trigs})
+                if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
+                    dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    al = self._try_emit_resonance(
+                        cd_key=f"FAST_RES:CROSS:{direction}",
+                        extra_cd_keys=[f"FAST_RES:GROUP:{g}:{direction}" for g in groups],
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="FAST_RESONANCE",
+                        index_group="ALL",
+                        signal_track="fast",
+                        trigs=trigs,
+                        title=f"【极速共振·全池】{len(trigs)}只宽基{dir_cn}",
+                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn: (
+                            f"覆盖 {', '.join(g)} 共 {n} 只宽基同步{d}，"
+                            f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%，"
+                            f"1分钟合计成交 {m['total_1m_yi']:.2f} 亿元。"
+                        ),
+                        groups=groups,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
+                        for t in trigs:
+                            fast_cross_covered.add((t.code, direction))
+
+            # 1b) 同指数极速共振（>= 2 只同组同向，未被全池极速共振覆盖的标的）
+            fast_by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
+            for trig in self._recent_fast_triggers.values():
+                if (trig.code, trig.direction) in fast_cross_covered:
+                    continue
+                fast_by_group_dir.setdefault((trig.index_group, trig.direction), []).append(trig)
+
+            for (grp, direction), trigs in fast_by_group_dir.items():
+                if len(trigs) >= same_grp_cnt:
+                    dir_cn = "同步极速急拉" if direction == "BUY" else "同步极速跳水"
+                    names_str = " / ".join(f"{t.name}({t.pct_30s:+.2f}%)" for t in trigs)
+                    al = self._try_emit_resonance(
+                        cd_key=f"FAST_RES:GROUP:{grp}:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="FAST_RESONANCE",
+                        index_group=grp,
+                        signal_track="fast",
+                        trigs=trigs,
+                        title=f"【极速共振·{grp}】{len(trigs)}只{dir_cn}",
+                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, ns=names_str: (
+                            f"60秒内 {g} 组 {n} 只核心宽基{d}，"
+                            f"平均 30s 涨跌 {m['avg_pct_30s']:+.2f}%：{ns}"
+                        ),
+                        groups=None,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
+
+        # -------- 优先检测 2：国家队放量共振（轨道 B，180s 聚合窗） --------
         if evaluate_alerts and self._recent_triggers:
-            # 1) 同组共振（例如 HS300 组 >= 2 只同向）
             by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
                 by_group_dir.setdefault((trig.index_group, trig.direction), []).append(trig)
 
             for (grp, direction), trigs in by_group_dir.items():
                 if len(trigs) >= same_grp_cnt:
-                    cd_key = f"GROUP_RES:{grp}:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
-                        for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            self._mark_fired(f"SINGLE:{t.code}:WARN", now)
-                            self._mark_fired(f"SINGLE:{t.code}:STRONG", now)
-                        dir_cn = {"BUY": "护盘扫货", "SELL": "派发降温"}.get(direction, "巨量分歧")
-                        total_amt_yi = round(sum(t.amount_5m_wan for t in trigs) / 10000.0, 2)
-                        codes_list = [t.code for t in trigs]
-                        names_str = " / ".join(f"{t.name}({t.vol_ratio_5m}x)" for t in trigs)
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="GROUP_RESONANCE",
-                                index_group=grp,
-                                codes=codes_list,
-                                title=f"【国家队指纹·同指数强共振】{grp} {len(trigs)}只同步{dir_cn}",
-                                summary=(
-                                    f"3分钟内 {grp} 组 {len(trigs)} 只核心 ETF 同步爆量（{dir_cn}），"
-                                    f"5分钟合计成交 {total_amt_yi} 亿元：{names_str}"
-                                ),
-                                metrics={
-                                    "count": len(trigs),
-                                    "total_5m_yi": total_amt_yi,
-                                    "items": [
-                                        {
-                                            "code": t.code,
-                                            "name": t.name,
-                                            "vol_ratio": t.vol_ratio_5m,
-                                            "amount_5m_wan": t.amount_5m_wan,
-                                            "rel_premium_pct": t.rel_premium_pct,
-                                            "pct_chg": t.pct_chg,
-                                            "flow_delta_5m_wan": t.flow_delta_5m_wan,
-                                        }
-                                        for t in trigs
-                                    ],
-                                },
-                            )
-                        )
+                    dir_cn = {"BUY": "护盘扫货", "SELL": "派发降温"}.get(direction, "巨量分歧")
+                    names_str = " / ".join(f"{t.name}({t.peak_vol_ratio}x)" for t in trigs)
+                    al = self._try_emit_resonance(
+                        cd_key=f"GROUP_RES:{grp}:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="GROUP_RESONANCE",
+                        index_group=grp,
+                        signal_track="volume",
+                        trigs=trigs,
+                        title=f"【国家队指纹·同指数强共振】{grp} {len(trigs)}只同步{dir_cn}",
+                        summary_builder=lambda m, g=grp, n=len(trigs), d=dir_cn, ns=names_str: (
+                            f"3分钟内 {g} 组 {n} 只核心 ETF 同步爆量（{d}），"
+                            f"5分钟合计成交 {m['total_5m_yi']} 亿元：{ns}"
+                        ),
+                        groups=None,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
 
-            # 2) 跨指数全池共振（>= 3 只不同/跨指数核心宽基同向爆发）
             by_dir: dict[str, list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
                 by_dir.setdefault(trig.direction, []).append(trig)
             for direction, trigs in by_dir.items():
-                groups = {t.index_group for t in trigs}
+                groups = sorted({t.index_group for t in trigs})
                 if len(trigs) >= cross_grp_cnt and len(groups) >= 2:
-                    cd_key = f"CROSS_RES:{direction}"
-                    if self._can_fire(cd_key, strong_cd, now):
-                        self._mark_fired(cd_key, now)
-                        for t in trigs:
-                            resonance_codes_covered.add(t.code)
-                            self._mark_fired(f"SINGLE:{t.code}:WARN", now)
-                            self._mark_fired(f"SINGLE:{t.code}:STRONG", now)
-                        dir_cn = {"BUY": "全面护盘扫货", "SELL": "全面派发降温"}.get(direction, "全市场放量分歧")
-                        total_amt_yi = round(sum(t.amount_5m_wan for t in trigs) / 10000.0, 2)
-                        new_alerts.append(
-                            AlertRecord(
-                                ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                                trade_date=trade_date,
-                                level="STRONG",
-                                direction=direction,  # type: ignore[arg-type]
-                                category="CROSS_RESONANCE",
-                                index_group="ALL",
-                                codes=[t.code for t in trigs],
-                                title=f"【全池跨宽基强共振】{len(trigs)}只宽基同步{dir_cn}",
-                                summary=(
-                                    f"覆盖 {', '.join(sorted(groups))} 共 {len(trigs)} 只核心宽基同步异动，"
-                                    f"5分钟合计成交 {total_amt_yi} 亿元。"
-                                ),
-                                metrics={
-                                    "groups": sorted(groups),
-                                    "count": len(trigs),
-                                    "total_5m_yi": total_amt_yi,
-                                    "items": [
-                                        {
-                                            "code": t.code,
-                                            "name": t.name,
-                                            "index_group": t.index_group,
-                                            "vol_ratio": t.vol_ratio_5m,
-                                            "amount_5m_wan": t.amount_5m_wan,
-                                            "rel_premium_pct": t.rel_premium_pct,
-                                            "pct_chg": t.pct_chg,
-                                        }
-                                        for t in trigs
-                                    ],
-                                },
-                            )
-                        )
+                    dir_cn = {"BUY": "全面护盘扫货", "SELL": "全面派发降温"}.get(
+                        direction, "全市场放量分歧"
+                    )
+                    al = self._try_emit_resonance(
+                        cd_key=f"CROSS_RES:{direction}",
+                        extra_cd_keys=None,
+                        strong_cd=strong_cd,
+                        now=now,
+                        trade_date=trade_date,
+                        direction=direction,
+                        category="CROSS_RESONANCE",
+                        index_group="ALL",
+                        signal_track="volume",
+                        trigs=trigs,
+                        title=f"【全池跨宽基强共振】{len(trigs)}只宽基同步{dir_cn}",
+                        summary_builder=lambda m, g=groups, n=len(trigs), d=dir_cn: (
+                            f"覆盖 {', '.join(g)} 共 {n} 只核心宽基同步异动，"
+                            f"5分钟合计成交 {m['total_5m_yi']} 亿元。"
+                        ),
+                        groups=groups,
+                        resonance_covered=resonance_covered,
+                    )
+                    if al is not None:
+                        new_alerts.append(al)
 
-        # -------- 单只异动 / 单只极端爆量 --------
-        for q, lvl, direction, pct_5m in single_candidates:
-            if q.code in resonance_codes_covered:
-                continue
-            cd_key = f"SINGLE:{q.code}:{lvl}"
-            cd_time = strong_cd if lvl == "STRONG" else warn_cd
-            # STRONG 可以突破 WARN 冷却，但同级别遵守各自冷却
-            if not self._can_fire(cd_key, cd_time, now):
-                continue
-            if lvl == "WARN" and not self._can_fire(f"SINGLE:{q.code}:STRONG", strong_cd, now):
-                continue
-            self._mark_fired(cd_key, now)
+        # -------- 单只信号发射（双轨去重 + 按方向严格隔离冷却） --------
+        all_single_codes = list(
+            dict.fromkeys([*fast_single_candidates.keys(), *vol_single_candidates.keys()])
+        )
+        for code in all_single_codes:
+            fast_entry = fast_single_candidates.get(code)
+            vol_entry = vol_single_candidates.get(code)
 
-            dir_cn = {"BUY": "偏买/护盘", "SELL": "偏卖/派发"}.get(direction, "放量分歧")
-            tag = "极端爆量强告警" if lvl == "STRONG" else "单只放量异动"
-            flow_5m_text = (
-                f"{q.flow_delta_5m_wan:+.0f} 万" if q.flow_delta_5m_wan is not None else "不可用"
+            # 若同轮双轨均触发，按严重级别优先单发一张（同级优先快信号）
+            choose_fast = fast_entry is not None and (
+                vol_entry is None
+                or fast_entry[1].level == "STRONG"
+                or vol_entry[1].level != "STRONG"
             )
-            new_alerts.append(
-                AlertRecord(
-                    ts=now.strftime("%Y-%m-%d %H:%M:%S"),
-                    trade_date=trade_date,
-                    level=lvl,  # type: ignore[arg-type]
-                    direction=direction,  # type: ignore[arg-type]
-                    category="SINGLE",
-                    index_group=q.index_group,
-                    codes=[q.code],
-                    title=f"【{tag}】{q.name}({q.code}) {dir_cn}",
-                    summary=(
-                        f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
-                        f"1分钟量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
-                        f"相对指数 {q.rel_premium_pct:+.2f}%），5m主力流向 {flow_5m_text}。"
-                    ),
-                    metrics={
-                        "code": q.code,
-                        "name": q.name,
-                        "price": q.price,
-                        "pct_chg": q.pct_chg,
-                        "pct_5m": round(pct_5m, 3),
-                        "rel_premium_pct": q.rel_premium_pct,
-                        "vol_ratio_1m": q.vol_ratio_1m,
-                        "vol_ratio_5m": q.vol_ratio_5m,
-                        "amount_1m_wan": q.amount_1m_wan,
-                        "amount_5m_wan": q.amount_5m_wan,
-                        "total_amount_yi": round(q.amount / 1e8, 2),
-                        "flow_delta_5m_wan": q.flow_delta_5m_wan,
-                        "bid5_amount_wan": q.bid5_amount_wan,
-                        "ask5_amount_wan": q.ask5_amount_wan,
-                    },
+
+            if choose_fast and fast_entry is not None:
+                q, match, pct_5m = fast_entry
+                if (q.code, match.direction) in resonance_covered:
+                    continue
+                cd_time = strong_cd if match.level == "STRONG" else fast_cd
+                if not self._can_fire_single(
+                    "FAST", q.code, match.direction, match.level, cd_time, strong_cd, now
+                ):
+                    continue
+                self._mark_single_direction_cooldowns(
+                    q.code, match.direction, now, include_strong=(match.level == "STRONG")
                 )
-            )
+
+                action_cn = "极速急拉" if match.direction == "BUY" else "极速急跌"
+                win_cn = "30秒" if match.trigger_window == "30s" else "60秒"
+                tag = f"{win_cn}{action_cn}"
+                new_alerts.append(
+                    AlertRecord(
+                        ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                        trade_date=trade_date,
+                        level=match.level,
+                        direction=match.direction,
+                        category="FAST_SINGLE",
+                        index_group=q.index_group,
+                        codes=[q.code],
+                        title=f"⚡ {q.name}({q.code}) · {tag}",
+                        summary=(
+                            f"{match.reason}；现价 {q.price:.3f}（当日 {q.pct_chg:+.2f}%，"
+                            f"相对指数 {q.rel_premium_pct:+.2f}%）。"
+                        ),
+                        metrics=self._build_single_metrics(
+                            q,
+                            trade_date=trade_date,
+                            now=now,
+                            pct_5m=pct_5m,
+                            signal_track="fast",
+                            trigger_reason=match.reason,
+                            extra={
+                                "trigger_window": match.trigger_window,
+                                "trigger_pct": match.trigger_pct,
+                                "threshold_pct": match.threshold_pct,
+                                "slope_ratio": match.slope_ratio,
+                                "short_vol_ratio": match.short_vol_ratio,
+                                "no_baseline": match.no_baseline,
+                            },
+                        ),
+                    )
+                )
+            elif vol_entry is not None:
+                q, vol_match = vol_entry
+                if (q.code, vol_match.direction) in resonance_covered:
+                    continue
+                cd_time = strong_cd if vol_match.level == "STRONG" else warn_cd
+                if not self._can_fire_single(
+                    "SINGLE",
+                    q.code,
+                    vol_match.direction,
+                    vol_match.level,
+                    cd_time,
+                    strong_cd,
+                    now,
+                ):
+                    continue
+                self._mark_single_direction_cooldowns(
+                    q.code,
+                    vol_match.direction,
+                    now,
+                    include_strong=(vol_match.level == "STRONG"),
+                )
+
+                dir_cn = {"BUY": "偏买/护盘", "SELL": "偏卖/派发"}.get(
+                    vol_match.direction, "放量分歧"
+                )
+                tag = "极端爆量强告警" if vol_match.level == "STRONG" else "单只放量异动"
+                flow_5m_text = (
+                    f"{q.flow_delta_5m_wan:+.0f} 万" if q.flow_delta_5m_wan is not None else "不可用"
+                )
+                reason = (
+                    f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
+                    f"1分钟量比 {q.vol_ratio_1m}x），相对指数 {q.rel_premium_pct:+.2f}%"
+                )
+                new_alerts.append(
+                    AlertRecord(
+                        ts=now.strftime("%Y-%m-%d %H:%M:%S"),
+                        trade_date=trade_date,
+                        level=vol_match.level,
+                        direction=vol_match.direction,  # type: ignore[arg-type]
+                        category="SINGLE",
+                        index_group=q.index_group,
+                        codes=[q.code],
+                        title=f"【{tag}】{q.name}({q.code}) {dir_cn}",
+                        summary=(
+                            f"5分钟成交 {q.amount_5m_wan:.0f} 万（量比 {q.vol_ratio_5m}x，"
+                            f"1分钟量比 {q.vol_ratio_1m}x），现价 {q.price:.3f}（{q.pct_chg:+.2f}%，"
+                            f"相对指数 {q.rel_premium_pct:+.2f}%），5m主力流向 {flow_5m_text}。"
+                        ),
+                        metrics=self._build_single_metrics(
+                            q,
+                            trade_date=trade_date,
+                            now=now,
+                            pct_5m=vol_match.pct_5m,
+                            signal_track="volume",
+                            trigger_reason=reason,
+                        ),
+                    )
+                )
 
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks

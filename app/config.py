@@ -57,8 +57,24 @@ DEFAULT_WATCHLIST: list[dict[str, Any]] = [
     {"code": "512050", "name": "A500ETF华夏", "exchange": "SH", "index_group": "A500", "enabled": True, "weight": 1.0},
 ]
 
+# 大盘低波宽基分组（极速急拉/急跌采用更敏锐阈值；其余分组归入高弹性档）
+LARGE_CAP_GROUPS: frozenset[str] = frozenset({"HS300", "SSE50", "A500"})
+
 # 默认信号阈值配置（可在 Web 看板实时修改并持久落盘）
 DEFAULT_THRESHOLDS: dict[str, Any] = {
+    # 极速急拉/急跌快信号阈值（双轨 A）
+    "enable_fast_push": True,
+    "fast_pct_30s_large": 0.30,
+    "fast_pct_60s_large": 0.45,
+    "fast_pct_30s_high_beta": 0.50,
+    "fast_pct_60s_high_beta": 0.75,
+    "fast_vol_ratio": 2.0,
+    "fast_min_amount_30s_wan": 300.0,
+    "fast_min_amount_1m_wan": 500.0,
+    "fast_resonance_window_sec": 60,
+    "fast_cooldown_min": 4,
+    "fast_open_guard_minutes": 3,
+    "fast_open_guard_multiplier": 1.6,
     # 5分钟放量倍数阈值
     "warn_vol_ratio_5m": 3.0,
     "strong_vol_ratio_5m": 5.0,
@@ -80,9 +96,9 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     # 开盘前 5 分钟（09:30~09:34）降敏系数
     "open_guard_minutes": 5,
     "open_guard_multiplier": 1.8,
-    # 防刷屏冷却期（分钟）
-    "warn_cooldown_min": 15,
-    "strong_cooldown_min": 10,
+    # 防刷屏冷却期（分钟，按买卖方向隔离）
+    "warn_cooldown_min": 10,
+    "strong_cooldown_min": 5,
     # 基线回看交易天数
     "baseline_days": 10,
     # 推送总开关

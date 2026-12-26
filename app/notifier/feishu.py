@@ -134,7 +134,7 @@ class FeishuNotifier:
         ]
 
         metrics = alert.metrics or {}
-        if alert.category in ("GROUP_RESONANCE", "CROSS_RESONANCE") and metrics.get("items"):
+        if alert.category in ("GROUP_RESONANCE", "CROSS_RESONANCE", "FAST_RESONANCE") and metrics.get("items"):
             lines = ["**共振明细：**"]
             for it in metrics["items"]:
                 lines.append(
@@ -144,7 +144,7 @@ class FeishuNotifier:
                 )
             elements.append({"tag": "hr"})
             elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}})
-        elif alert.category == "SINGLE" and metrics:
+        elif alert.category in ("SINGLE", "FAST_SINGLE") and metrics:
             raw_flow_5m = metrics.get("flow_delta_5m_wan")
             flow_5m_md = f"{float(raw_flow_5m):+.0f}万" if raw_flow_5m is not None else "不可用"
             fields = [
