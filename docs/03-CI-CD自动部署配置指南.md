@@ -6,7 +6,7 @@
 
 - **CI（PR 到 `main` 与每次 `push: main` 自动触发）**：
   - `backend`：在 `ubuntu-latest` 上使用 `uv sync --frozen` + `uv run pytest -q` 运行全部后端测试；
-  - `frontend`：在 `ubuntu-latest` 上使用 Node 22 执行 `npm ci` + `npm run build`（含 `vite build`、`tsc --noEmit` 与 SPA 预渲染）。
+  - `frontend`：在 `ubuntu-latest` 上使用 Node 22 + pnpm 执行 `pnpm install --frozen-lockfile` + `pnpm run build`（含 `vite build`、`tsc --noEmit` 与 SPA 预渲染）。
 - **CD（仅 `push: main` 或手动 `workflow_dispatch` 且 CI 全绿后触发）**：
   - 通过 `tailscale/github-action@v3` 使用 OAuth 临时节点加入 Tailscale 内网（执行完毕自动销毁，不在公开仓库暴露自托管 Runner）；
   - 使用独立部署 SSH Key 连接 Mac Mini，拉取最新 `origin/main` 并执行 `scripts/deploy-mac-mini.sh`（`docker compose up -d --build` + `/api/health` 健康验收，超时打印容器日志并失败告警）；

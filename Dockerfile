@@ -1,10 +1,11 @@
 # Stage 1: Build TanStack Start (SPA mode) + React 19 + HeroUI v3 + Tailwind v4 frontend
 FROM node:22-alpine AS web-builder
 WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm install -g pnpm@11
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 # Stage 2: Python 3.11 + uv slim runtime serving FastAPI API, SSE & compiled SPA
 FROM python:3.11-slim

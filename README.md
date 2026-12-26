@@ -53,11 +53,11 @@ uv run uvicorn app.main:app --reload --port 8765
 
 # 3. 启动前端 TanStack Start 开发服 (端口 5173，已自动代理 /api -> 8765)
 cd web
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 
 # 4. 生产构建前端并同步至后端静态目录 (app/static_dist)
-cd web && npm run build:sync
+cd web && pnpm run build:sync
 
 # 5. 运行后端全量测试
 uv run pytest -v
