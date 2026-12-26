@@ -28,6 +28,13 @@ def build_dashboard_url(
     return url
 
 
+def short_etf_label(name: str, code: str) -> str:
+    clean = name.replace("ETF", "").strip()
+    if len(clean) > 6:
+        clean = clean[:6]
+    return f"{clean}({code[-3:]})" if clean else code
+
+
 def color_md(text: str, color: str) -> str:
     return f"<font color='{color}'>{text}</font>"
 

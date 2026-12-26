@@ -20,6 +20,7 @@ from app.notifier.cards import (
     collapsible_panel_element,
     color_md,
     kpi_column_set,
+    short_etf_label,
     signed_pct_md,
     table_card_element,
     vchart_bar_card_element,
@@ -39,13 +40,6 @@ def _direction_style(direction: str) -> tuple[str, str, str]:
     if direction == "SELL":
         return "green", "green", ASHARE_GREEN
     return "orange", "orange", ASHARE_ORANGE
-
-
-def _short_etf_label(name: str, code: str) -> str:
-    clean = name.replace("ETF", "").strip()
-    if len(clean) > 6:
-        clean = clean[:6]
-    return f"{clean}({code[-3:]})" if clean else code
 
 
 def _pick_short_pct(
@@ -322,7 +316,7 @@ class FeishuNotifier:
             if is_fast:
                 bar_rows = [
                     {
-                        "etf": _short_etf_label(str(it.get("name", "")), str(it.get("code", ""))),
+                        "etf": short_etf_label(str(it.get("name", "")), str(it.get("code", ""))),
                         "val": round(
                             _pick_short_pct(
                                 float(it.get("pct_30s") or 0.0),
@@ -339,7 +333,7 @@ class FeishuNotifier:
             else:
                 bar_rows = [
                     {
-                        "etf": _short_etf_label(str(it.get("name", "")), str(it.get("code", ""))),
+                        "etf": short_etf_label(str(it.get("name", "")), str(it.get("code", ""))),
                         "val": round(float(it.get("vol_ratio") or it.get("vol_ratio_5m") or 0.0), 2),
                     }
                     for it in items
@@ -425,34 +419,6 @@ class FeishuNotifier:
         if alert.category in ("FAST_RESONANCE", "GROUP_RESONANCE", "CROSS_RESONANCE"):
             return FeishuNotifier._build_resonance_alert_card(alert, web_base_url)
         return FeishuNotifier._build_single_alert_card(alert, web_base_url)
-
-    @staticmethod
-    def build_summary_card(
-        title: str,
-        template: str,
-        headline_md: str,
-        sections: list[str],
-        footer: str,
-        *,
-        subtitle: str = "",
-        button_label: str = "",
-        button_url: str = "",
-    ) -> dict[str, Any]:
-        elements: list[dict[str, Any]] = [{"tag": "markdown", "content": headline_md}]
-        for sec in sections:
-            if not sec.strip():
-                continue
-            elements.append({"tag": "hr"})
-            elements.append({"tag": "markdown", "content": sec})
-        return build_card_v2(
-            title=title,
-            subtitle=subtitle,
-            template=template,
-            elements=elements,
-            button_label=button_label,
-            button_url=button_url,
-            footer=footer,
-        )
 
     async def send_alert(self, alert: AlertRecord) -> tuple[bool, str]:
         card = self.build_alert_card(alert, web_base_url=self.get_web_base_url())
