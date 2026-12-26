@@ -10,7 +10,7 @@ Start every change on a new branch off up-to-date `main`, open a pull request to
 Before opening or updating a PR, pass the same gates CI runs:
 
 - **Backend**: `uv run pytest -q` (always run via `uv`).
-- **Frontend** (required whenever `web/` or `/api/*` / SSE contracts change): `cd web && pnpm run build` (runs Vite client/SSR build and `tsc --noEmit`). Keep `app/static_dist/` gitignored; Docker builds it automatically, or run `pnpm run build:sync` for local single-port testing.
+- **Frontend** (required whenever `web/` or `/api/*` / SSE contracts change): `cd web && pnpm run build` (runs Vite client/SSR build and `tsc --noEmit`). Production serves static assets and proxies `/api/*` via the Nginx `web` container (`web/Dockerfile` + `web/nginx.conf`); local development uses Vite dev proxy (`web/vite.config.ts`) or `docker compose up -d --build`.
 
 ## Domain & architecture invariants
 
@@ -25,4 +25,4 @@ Before opening or updating a PR, pass the same gates CI runs:
 - **Issue tracker** (local markdown files under `.scratch/<feature-slug>/`): read `docs/agents/issue-tracker.md` when creating, fetching, updating, or wayfinding specs and numbered tickets.
 - **Domain docs** (single-context layout: `GLOSSARY.md` and `docs/adr/` at repo root): read `docs/agents/domain.md` when exploring domain vocabulary, naming concepts, or checking/reopening ADRs.
 - **Monitoring rules & watchlist reference**: read `docs/monitoring-rules.md` and `docs/watchlist-etfs.md` when changing detection scoring, thresholds, or default watchlist definitions.
-- **Deployment & CI/CD**: inspect `.github/workflows/ci-cd.yml`, `Dockerfile`, `docker-compose.yml`, and `scripts/deploy-mac-mini.sh` directly when changing CI/CD or container deployment.
+- **Deployment & CI/CD**: inspect `.github/workflows/ci-cd.yml`, `Dockerfile`, `web/Dockerfile`, `web/nginx.conf`, `docker-compose.yml`, and `scripts/deploy-mac-mini.sh` directly when changing CI/CD or container deployment.

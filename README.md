@@ -16,7 +16,7 @@
 4. **把大盘 Beta 波动混成了国家队 Alpha 资金流**：宏观消息或股指期货率先拉升时，ETF 会被动跟涨；反过来，国家队常态化调控中极常见的 **「低位放量托底（只托不举）」** 与 **「高位放量压盘（控节奏）」** 又极易被简单动量指标误判。
 5. **只盯单只龙头极易漏看核心指纹**：散户与量化聚集在 `510300` 等主龙头，而国家队资金体量庞大，常在同一分钟于**同指数多只 ETF（特别是汇金重仓次龙头）或跨宽基同步放量**，人工根本无法同时盯住 24 只 ETF 的分时量比、盘口与期现基差。
 
-**ETF Sentinel** 就是为了用一套完全零成本、单容器可自托管、逻辑透明可调参的开源系统，把上面五个痛点一次解决。
+**ETF Sentinel** 就是为了用一套完全零成本、Docker Compose 一键自托管、逻辑透明可调参的开源系统，把上面五个痛点一次解决。
 
 ---
 
@@ -87,7 +87,7 @@
 
 - **后端（`app/`）**：Python 3.11 + [`uv`](https://docs.astral.sh/uv/) + FastAPI + 原生 SSE 广播器（`GET /api/stream`，25s 心跳 + 慢客户端非阻塞丢帧）+ APScheduler + httpx + SQLite（WAL 模式，无损幂等升级）
 - **前端（`web/`）**：TanStack Start（静态 SPA 模式）+ TanStack Router + TanStack Query + React 19 + TypeScript + Tailwind CSS v4 + HeroUI v3 + Apache ECharts 5 + Lucide Icons
-- **部署形态**：Docker 两阶段构建（Node 22 编译静态 SPA → Python 3.11 + `uv` 精简运行时），**单容器**同时托管 API、SSE、后台调度器与 SPA 前端，数据全部持久化在单个 `sentinel.db` 文件中。
+- **部署形态**：Docker Compose 双容器前后端分离——`web` 容器（Node 22 编译静态 SPA → Nginx 1.27 Alpine 托管静态资源、gzip、长缓存并反向代理 `/api/` 与无缓冲 SSE `/api/stream`，对外默认映射 `${WEB_PORT:-8765}:80`）+ `api` 容器（纯 Python 3.11 + `uv` 单进程内网服务，专注 API、SSE 与后台调度器），数据全部持久化在 `etf_sentinel_data` 卷内的单个 `sentinel.db` 文件中。
 
 ---
 
@@ -109,8 +109,8 @@ cd etf-sentinel
 # 可选：复制环境变量模板预填飞书凭证，也可以直接启动后在 Web 看板「系统配置」页面填写
 cp .env.example .env
 
-# 构建并后台启动单容器服务
-docker compose up -d --build
+# 构建并后台启动双容器服务（web Nginx + api FastAPI）
+docker compose up -d --build --remove-orphans
 ```
 
 启动完成后打开浏览器访问：`http://127.0.0.1:8765`。
@@ -139,10 +139,7 @@ cd web
 pnpm install
 pnpm run dev
 
-# 4. 生产构建前端并同步至后端静态目录（app/static_dist，用于单端口联调）
-cd web && pnpm run build:sync
-
-# 5. 运行全量测试与前端类型/构建校验
+# 4. 运行全量测试与前端类型/构建校验（如需体验生产 Nginx 入口，直接运行 docker compose up -d --build）
 uv run pytest -q
 cd web && pnpm run build
 ```

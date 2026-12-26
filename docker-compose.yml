@@ -1,10 +1,10 @@
 services:
-  etf-sentinel:
+  api:
     build: .
-    container_name: etf-sentinel
+    container_name: etf-sentinel-api
     restart: unless-stopped
-    ports:
-      - "8765:8765"
+    expose:
+      - "8765"
     env_file:
       - path: .env
         required: false
@@ -19,6 +19,24 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  web:
+    build: ./web
+    container_name: etf-sentinel-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8765}:80"
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   etf_sentinel_data:
