@@ -547,7 +547,11 @@ class SentinelService:
             futures = await self.futures_provider.fetch_futures(
                 benchmarks, client=self.get_http_client()
             )
-            self._futures_unavailable = len(futures) == 0
+            if not futures:
+                logger.warning("Index futures fetch returned empty payload (isolated)")
+                self._futures_unavailable = True
+            else:
+                self._futures_unavailable = False
         except Exception as e:
             logger.warning("Index futures fetch failed (isolated): %s", e)
             self._futures_unavailable = True

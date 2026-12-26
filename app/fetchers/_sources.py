@@ -14,11 +14,24 @@ TENCENT_HEADERS = {
     "Referer": "https://gu.qq.com/",
 }
 
+SINA_REALTIME_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://finance.sina.com.cn",
+}
 SINA_KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
 SINA_KLINE_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
+
+
+def safe_float(v: Any, default: float = 0.0) -> float:
+    if v is None or v == "" or v == "-":
+        return default
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
 
 
 def parse_tencent_qt_amount_yuan(parts: list[Any]) -> float:

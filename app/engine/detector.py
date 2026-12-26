@@ -734,6 +734,7 @@ class AnomalyDetector:
             "iopv_premium_pct": q.iopv_premium_pct,
             "premium_source": q.premium_source,
             "delta_prem_60s": q.delta_prem_60s,
+            "futures_causality": self.latest_group_causality.get(q.index_group, "UNAVAILABLE"),
             "vol_ratio_30s": q.vol_ratio_30s,
             "vol_ratio_1m": q.vol_ratio_1m,
             "vol_ratio_5m": q.vol_ratio_5m,
@@ -807,6 +808,17 @@ class AnomalyDetector:
                 }
         return result
 
+    @staticmethod
+    def _futures_window_ref(
+        samples: deque[FuturesTickSample], now: datetime, seconds: int
+    ) -> tuple[FuturesTickSample | None, float]:
+        if len(samples) < 2:
+            return None, 0.0
+        cutoff = now - timedelta(seconds=seconds)
+        ref = next((s for s in samples if s.ts >= cutoff), samples[0])
+        elapsed = (samples[-1].ts - ref.ts).total_seconds()
+        return ref, elapsed
+
     def _update_futures_windows(
         self, futures: dict[str, FuturesQuote] | None, now: datetime
     ) -> tuple[dict[str, FuturesQuote], dict[str, float]]:
@@ -825,34 +837,21 @@ class AnomalyDetector:
         for sym, fq in futures.items():
             if fq.price <= 0:
                 continue
-            dq = self._futures_ticks.setdefault(sym, deque(maxlen=300))
-            dq.append(FuturesTickSample(ts=now, price=fq.price, basis_pct=fq.basis_pct))
+            samples = self._futures_ticks.setdefault(sym, deque(maxlen=300))
+            samples.append(FuturesTickSample(ts=now, price=fq.price, basis_pct=fq.basis_pct))
 
-            if len(dq) >= 2:
-                latest = dq[-1]
-                # 30s 窗口（最小有效跨度 12s）
-                cutoff_30 = now - timedelta(seconds=30)
-                ref30 = next((s for s in dq if s.ts >= cutoff_30), dq[0])
-                el30 = (latest.ts - ref30.ts).total_seconds()
-                if el30 >= 12 and ref30.price > 0:
-                    fq.pct_30s = round((latest.price - ref30.price) / ref30.price * 100.0, 3)
-                else:
-                    fq.pct_30s = 0.0
-
-                # 60s 窗口（最小有效跨度 20s）
-                cutoff_60 = now - timedelta(seconds=60)
-                ref60 = next((s for s in dq if s.ts >= cutoff_60), dq[0])
-                el60 = (latest.ts - ref60.ts).total_seconds()
-                elapsed_60s_map[sym] = el60
-                if el60 >= 20 and ref60.price > 0:
-                    fq.pct_60s = round((latest.price - ref60.price) / ref60.price * 100.0, 3)
-                    fq.delta_basis_60s = round(latest.basis_pct - ref60.basis_pct, 3)
-                else:
-                    fq.pct_60s = 0.0
-                    fq.delta_basis_60s = 0.0
+            ref_30, elapsed_30 = self._futures_window_ref(samples, now, 30)
+            if ref_30 is not None and elapsed_30 >= 12 and ref_30.price > 0:
+                fq.pct_30s = round((fq.price - ref_30.price) / ref_30.price * 100.0, 3)
             else:
-                elapsed_60s_map[sym] = 0.0
                 fq.pct_30s = 0.0
+
+            ref_60, elapsed_60 = self._futures_window_ref(samples, now, 60)
+            elapsed_60s_map[sym] = elapsed_60
+            if ref_60 is not None and elapsed_60 >= 20 and ref_60.price > 0:
+                fq.pct_60s = round((fq.price - ref_60.price) / ref_60.price * 100.0, 3)
+                fq.delta_basis_60s = round(fq.basis_pct - ref_60.basis_pct, 3)
+            else:
                 fq.pct_60s = 0.0
                 fq.delta_basis_60s = 0.0
 
@@ -885,6 +884,7 @@ class AnomalyDetector:
                 continue
 
             valid_quotes = [q for q in grp_quotes if q.price > 0 and q.amount > 0]
+            iopv_quotes = [q for q in valid_quotes if q.premium_source == "iopv"]
 
             # 1) FUTURES_LED：期指 30s/60s 率先剧烈异动且基差同向扩张，ETF 真 IOPV 无明显主动偏离
             fut_shock_30s = abs(fq.pct_30s) >= 0.25
@@ -894,7 +894,7 @@ class AnomalyDetector:
                 fut_dir = 1 if fut_move > 0 else -1
                 basis_expand = (fq.delta_basis_60s * fut_dir) >= 0.10
                 max_abs_delta_prem = max(
-                    (abs(q.delta_prem_60s) for q in valid_quotes), default=0.0
+                    (abs(q.delta_prem_60s) for q in iopv_quotes), default=0.0
                 )
                 if basis_expand and max_abs_delta_prem < 0.05:
                     result[grp] = "FUTURES_LED"
@@ -902,7 +902,7 @@ class AnomalyDetector:
 
             # 2) ETF_LED：ETF 放量且真 IOPV 发生同向显著跃迁，期货未出现同向抢跑或 ETF 涨跌幅领先期货
             etf_led = False
-            for q in valid_quotes:
+            for q in iopv_quotes:
                 if max(q.vol_ratio_1m, q.vol_ratio_5m) < 3.0:
                     continue
                 if abs(q.delta_prem_60s) < 0.08:
@@ -1153,6 +1153,12 @@ class AnomalyDetector:
                 q.signal_level = "WARN"
             else:
                 q.signal_level = "NORMAL"
+
+        # 在告警发射前先计算组内次龙头份额与期现因果状态，供单只/共振 metrics 消费
+        self.latest_group_causality = self._evaluate_group_causality(
+            quotes, updated_futures, fut_elapsed_map
+        )
+        self.latest_group_metrics = self._compute_group_share_metrics(group_share_acc)
 
         resonance_covered: set[tuple[str, str]] = set()
 
@@ -1410,10 +1416,6 @@ class AnomalyDetector:
                     )
                 )
 
-        self.latest_group_causality = self._evaluate_group_causality(
-            quotes, updated_futures, fut_elapsed_map
-        )
-        self.latest_group_metrics = self._compute_group_share_metrics(group_share_acc)
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks
         self.latest_source = source

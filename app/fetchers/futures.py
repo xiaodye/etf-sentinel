@@ -8,26 +8,13 @@ import httpx
 
 from app.calendar_cn import now_cn
 from app.config import INDEX_FUTURES_MAP
-from app.fetchers._sources import managed_http_client
+from app.fetchers._sources import SINA_REALTIME_HEADERS, managed_http_client, safe_float
 from app.models import FuturesQuote
 
 logger = logging.getLogger(__name__)
 
 SINA_FUTURES_URL = "https://hq.sinajs.cn/list="
 SINA_FUTURES_TIMEOUT = 2.0
-SINA_FUTURES_HEADERS = {
-    "User-Agent": "Mozilla/5.0",
-    "Referer": "https://finance.sina.com.cn",
-}
-
-
-def _safe_float(v: Any, default: float = 0.0) -> float:
-    if v is None or v == "" or v == "-":
-        return default
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return default
 
 
 async def fetch_sina_futures(
@@ -49,7 +36,7 @@ async def fetch_sina_futures(
     url = SINA_FUTURES_URL + ",".join(sina_codes)
 
     async with managed_http_client(client=client, transport=transport) as active_client:
-        resp = await active_client.get(url, headers=SINA_FUTURES_HEADERS, timeout=timeout)
+        resp = await active_client.get(url, headers=SINA_REALTIME_HEADERS, timeout=timeout)
         resp.raise_for_status()
         text = resp.content.decode("gbk", errors="ignore")
 
@@ -71,21 +58,21 @@ async def fetch_sina_futures(
 
         # 新浪 CFFEX 股指期货字段顺序：
         # 0:open 1:high 2:low 3:latest 4:volume 5:amount 6:open_interest ... 13:pre_settle 14:pre_close
-        price = _safe_float(parts[3])
+        price = safe_float(parts[3])
         if price <= 0:
             continue
-        volume = _safe_float(parts[4])
-        open_interest = _safe_float(parts[6])
-        pre_settle = _safe_float(parts[13])
+        volume = safe_float(parts[4])
+        open_interest = safe_float(parts[6])
+        pre_settle = safe_float(parts[13])
         if pre_settle <= 0:
-            pre_settle = _safe_float(parts[14])
+            pre_settle = safe_float(parts[14])
 
         pct_chg = (
             round((price - pre_settle) / pre_settle * 100.0, 2)
             if pre_settle > 0
             else 0.0
         )
-        spot_price = _safe_float((benchmarks.get(index_group) or {}).get("price"))
+        spot_price = safe_float((benchmarks.get(index_group) or {}).get("price"))
         basis_pct = (
             round((price - spot_price) / spot_price * 100.0, 3)
             if spot_price > 0
