@@ -126,7 +126,7 @@ function RootComponent() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <SseProvider>
-            <Toast.Provider placement="top end" />
+            <Toast.Provider placement="bottom end" />
             <AppShell />
           </SseProvider>
         </ThemeProvider>

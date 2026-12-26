@@ -42,6 +42,7 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
   };
 
   const handleMouseLeave = () => {
+    triggerPointerDownRef.current = false;
     if (pinnedRef.current) return;
     cancelClose();
     closeTimerRef.current = window.setTimeout(() => {
@@ -87,6 +88,7 @@ export function DegradedStatusPopover({ items }: DegradedStatusPopoverProps) {
         )}
       </Button>
       <Popover.Content
+        isNonModal
         placement="bottom end"
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
