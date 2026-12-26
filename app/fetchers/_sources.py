@@ -16,13 +16,18 @@ EM_HEADERS = {
     "Connection": "close",
 }
 
-TENCENT_FQKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_FQKLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_MKLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
 TENCENT_5DAY_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/day/query"
 TENCENT_MINUTE_URL = "https://ifzq.gtimg.cn/appstock/app/minute/query"
 TENCENT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     "Referer": "https://gu.qq.com/",
+}
+SINA_KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+SINA_KLINE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "Referer": "https://finance.sina.com.cn/",
 }
 
 # 东方财富统一 30 分钟长周期熔断冷却（实时与历史共享），包含半开态单次探测锁
