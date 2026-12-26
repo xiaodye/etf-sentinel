@@ -1,17 +1,85 @@
 import type { GroupSummary, PremiumSource, RealtimeQuote } from "../types/api";
-import { getEffectivePremium } from "./format";
+import { getEffectivePremium } from "./format.ts";
 
-export const CORE_DISPLAY_GROUPS: ReadonlySet<string> = new Set([
-  "HS300",
-  "SSE50",
-  "CSI500",
-  "CSI1000",
-  "CHINEXT",
-  "STAR50",
-]);
+export type CoreDisplayGroupKey =
+  | "HS300"
+  | "SSE50"
+  | "CSI500"
+  | "CSI1000"
+  | "CHINEXT"
+  | "STAR50";
 
-export const OTHER_GROUP_KEY = "OTHER";
+export type DisplayGroupKey = CoreDisplayGroupKey | "OTHER";
+
+export interface DisplayGroupMeta {
+  key: DisplayGroupKey;
+  label: string;
+}
+
+export const OTHER_GROUP_KEY: DisplayGroupKey = "OTHER";
 export const OTHER_GROUP_LABEL = "其他";
+
+export const DISPLAY_GROUPS: readonly DisplayGroupMeta[] = [
+  { key: "HS300", label: "沪深300" },
+  { key: "SSE50", label: "上证50" },
+  { key: "CSI500", label: "中证500" },
+  { key: "CSI1000", label: "中证1000" },
+  { key: "CHINEXT", label: "创业板指" },
+  { key: "STAR50", label: "科创50" },
+  { key: "OTHER", label: "其他宽基" },
+];
+
+export const CORE_DISPLAY_GROUPS: ReadonlySet<string> = new Set(
+  DISPLAY_GROUPS.filter((g) => g.key !== OTHER_GROUP_KEY).map((g) => g.key)
+);
+
+export function resolveDisplayGroup(indexGroup: string): DisplayGroupKey {
+  if (CORE_DISPLAY_GROUPS.has(indexGroup)) {
+    return indexGroup as CoreDisplayGroupKey;
+  }
+  return OTHER_GROUP_KEY;
+}
+
+export interface GroupedBucket<T> {
+  meta: DisplayGroupMeta;
+  items: T[];
+}
+
+export function groupByDisplayGroup<T>(
+  items: readonly T[],
+  getIndexGroup: (item: T) => string
+): GroupedBucket<T>[] {
+  const buckets = new Map<DisplayGroupKey, T[]>();
+  for (const item of items) {
+    const key = resolveDisplayGroup(getIndexGroup(item));
+    const list = buckets.get(key);
+    if (list) {
+      list.push(item);
+    } else {
+      buckets.set(key, [item]);
+    }
+  }
+
+  const result: GroupedBucket<T>[] = [];
+  for (const meta of DISPLAY_GROUPS) {
+    const bucketItems = buckets.get(meta.key);
+    if (bucketItems && bucketItems.length > 0) {
+      result.push({ meta, items: bucketItems });
+    }
+  }
+  return result;
+}
+
+export function getDefaultIndexGroupForDisplayGroup(
+  displayKey: DisplayGroupKey,
+  availableGroups: readonly string[]
+): string {
+  if (displayKey !== OTHER_GROUP_KEY) {
+    return displayKey;
+  }
+  const firstOther = availableGroups.find((g) => !CORE_DISPLAY_GROUPS.has(g));
+  return firstOther || "SZ100";
+}
 
 export function isOtherSubGroup(group: string): boolean {
   return (
