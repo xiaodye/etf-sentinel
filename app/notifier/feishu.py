@@ -8,6 +8,7 @@ from typing import Any, Callable
 import httpx
 
 from app.db import Database
+from app.engine.scoring import action_pattern_label
 from app.fetchers._sources import managed_http_client
 from app.models import AlertRecord
 from app.notifier.cards import (
@@ -61,6 +62,33 @@ def _pick_short_pct(
     if abs(pct_60s) > 0:
         return pct_60s
     return fallback
+
+
+def _build_nt_header_tags(
+    tag_color: str,
+    action_pattern: Any,
+    confidence_score: Any,
+) -> tuple[list[tuple[str, str]], str]:
+    pat_cn = action_pattern_label(str(action_pattern) if action_pattern else None)
+    tags: list[tuple[str, str]] = [("🏦 国家队指纹", tag_color), (pat_cn, tag_color)]
+    if confidence_score is not None:
+        tags.append((f"置信度 {int(confidence_score)}/100", "blue"))
+    return tags, pat_cn
+
+
+def _build_evidence_element(evidence: list[str]) -> dict[str, Any] | None:
+    if not evidence:
+        return None
+    ev_md = "**🎯 命中证据**\n" + "\n".join(f"- {item}" for item in evidence[:6])
+    return {"tag": "markdown", "content": ev_md}
+
+
+def _format_ofi_md(ofi: Any) -> str:
+    if ofi is None:
+        return color_md("--", "grey")
+    val = float(ofi)
+    col = "red" if val > 0 else ("green" if val < 0 else "grey")
+    return color_md(f"{val:+.2f}", col)
 
 
 class FeishuNotifier:
@@ -192,6 +220,14 @@ class FeishuNotifier:
         pct_60s = float(metrics.get("pct_60s") or 0.0)
         pct_5m = float(metrics.get("pct_5m") or 0.0)
         rel_prem = float(metrics.get("rel_premium_pct") or 0.0)
+        delta_prem_60s = float(metrics.get("delta_prem_60s") or 0.0)
+        premium_source = str(metrics.get("premium_source") or "index_proxy")
+        ofi_60s = metrics.get("ofi_60s")
+        ofi_300s = metrics.get("ofi_300s")
+        eff_ofi = ofi_60s if ofi_60s is not None else ofi_300s
+        action_pattern = metrics.get("action_pattern")
+        confidence_score = metrics.get("confidence_score")
+        evidence: list[str] = list(metrics.get("evidence") or [])
         vr_30s = float(metrics.get("vol_ratio_30s") or 0.0)
         vr_1m = float(metrics.get("vol_ratio_1m") or 0.0)
         vr_5m = float(metrics.get("vol_ratio_5m") or 0.0)
@@ -218,19 +254,35 @@ class FeishuNotifier:
         tags: list[tuple[str, str]] = []
         if is_fast:
             tags.append(("⚡ 极速快信号", tag_color))
+            if alert.level == "STRONG":
+                tags.append(("强信号", "red" if alert.direction == "BUY" else tag_color))
+            kpis = [
+                (short_label, signed_pct_md(short_pct)),
+                ("当日涨跌", signed_pct_md(pct_chg)),
+                (vr_label, vr_md),
+                ("相对基准溢价", signed_pct_md(rel_prem)),
+            ]
         else:
-            tags.append(("📊 放量异动", tag_color))
-        if alert.level == "STRONG":
-            tags.append(("强信号", "red" if alert.direction == "BUY" else tag_color))
-
-        kpis = [
-            (short_label, signed_pct_md(short_pct)),
-            ("当日涨跌", signed_pct_md(pct_chg)),
-            (vr_label, vr_md),
-            ("相对基准溢价", signed_pct_md(rel_prem)),
-        ]
+            tags, _ = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
+            prem_label = "真IOPV折溢价" if premium_source == "iopv" else "代理折溢价"
+            prem_val_md = signed_pct_md(rel_prem)
+            if delta_prem_60s != 0:
+                prem_val_md += f" <font color='grey'>({delta_prem_60s:+.2f}%)</font>"
+            nt_vr = max(vr_5m, vr_1m) if (vr_5m > 0 or vr_1m > 0) else short_vr
+            nt_vr_md = f"**{nt_vr:.2f}x**" if nt_vr > 0 else "**无基线**"
+            kpis = [
+                (prem_label, prem_val_md),
+                ("中位数量比", nt_vr_md),
+                ("主动买卖 OFI", f"**{_format_ofi_md(eff_ofi)}**"),
+                ("当日涨跌", signed_pct_md(pct_chg)),
+            ]
 
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
+
+        if not is_fast:
+            ev_el = _build_evidence_element(evidence)
+            if ev_el is not None:
+                elements.append(ev_el)
 
         chart_el = vchart_line_card_element(
             title=f"{name} 近 30 分钟分时走势（现价 {price:.3f}）",
@@ -288,24 +340,60 @@ class FeishuNotifier:
         total_5m_yi = float(metrics.get("total_5m_yi") or 0.0)
         amt_label = "1m合计成交" if (is_fast and total_1m_yi > 0) else "5m合计成交"
         amt_val = total_1m_yi if (is_fast and total_1m_yi > 0) else total_5m_yi
+        confidence_score = metrics.get("confidence_score")
+        action_pattern = metrics.get("action_pattern")
+        evidence: list[str] = list(metrics.get("evidence") or [])
 
-        dir_cn = {
-            "BUY": color_md("**护盘急拉**" if is_fast else "**护盘扫货**", "red"),
-            "SELL": color_md("**跳水急跌**" if is_fast else "**派发降温**", "green"),
-        }.get(alert.direction, color_md("**巨量分歧**", "orange"))
+        if is_fast:
+            dir_cn = {
+                "BUY": color_md("**护盘急拉**", "red"),
+                "SELL": color_md("**跳水急跌**", "green"),
+            }.get(alert.direction, color_md("**巨量分歧**", "orange"))
+            tags: list[tuple[str, str]] = [
+                ("🔥 极速共振", tag_color),
+                ("STRONG", tag_color),
+            ]
+            kpis = [
+                ("同步异动", f"**{count} 只**"),
+                ("平均短时涨跌", signed_pct_md(avg_short)),
+                (amt_label, f"**{amt_val:.2f} 亿**"),
+                ("方向定性", dir_cn),
+            ]
+        else:
+            tags, pat_cn = _build_nt_header_tags(tag_color, action_pattern, confidence_score)
+            dir_color = "red" if alert.direction == "BUY" else ("green" if alert.direction == "SELL" else "orange")
+            avg_prem = (
+                round(sum(float(i.get("rel_premium_pct") or 0.0) for i in items) / len(items), 2)
+                if items
+                else 0.0
+            )
+            avg_delta_prem = (
+                round(sum(float(i.get("delta_prem_60s") or 0.0) for i in items) / len(items), 2)
+                if items
+                else 0.0
+            )
+            prem_kpi_md = signed_pct_md(avg_prem)
+            if avg_delta_prem != 0:
+                prem_kpi_md += f" <font color='grey'>({avg_delta_prem:+.2f}%)</font>"
+            valid_ofis = [float(i["ofi_60s"]) for i in items if i.get("ofi_60s") is not None]
+            avg_ofi = round(sum(valid_ofis) / len(valid_ofis), 2) if valid_ofis else None
+            max_vr = max(
+                (float(i.get("vol_ratio") or i.get("vol_ratio_5m") or 0.0) for i in items),
+                default=0.0,
+            )
+            kpis = [
+                ("真IOPV折溢价", prem_kpi_md),
+                ("最高中位量比", f"**{max_vr:.2f}x**" if max_vr > 0 else f"**{count} 只**"),
+                ("平均主动 OFI", f"**{_format_ofi_md(avg_ofi)}**"),
+                (amt_label, f"**{amt_val:.2f} 亿**"),
+            ]
 
-        tags: list[tuple[str, str]] = [
-            ("🔥 极速共振" if is_fast else "🏦 放量共振", tag_color),
-            ("STRONG", tag_color),
-        ]
-
-        kpis = [
-            ("同步异动", f"**{count} 只**"),
-            ("平均短时涨跌", signed_pct_md(avg_short)),
-            (amt_label, f"**{amt_val:.2f} 亿**"),
-            ("方向定性", dir_cn),
-        ]
         elements: list[dict[str, Any]] = [kpi_column_set(kpis)]
+
+        if not is_fast:
+            ev_el = _build_evidence_element(evidence)
+            if ev_el is not None:
+                elements.append(ev_el)
 
         # 原生 VChart 多标的对比柱状图（极速共振对比短窗涨跌%，放量共振对比量比倍数）
         if items:
@@ -353,8 +441,16 @@ class FeishuNotifier:
                 {"name": "day_pct", "display_name": "当日涨跌", "data_type": "lark_md", "width": "auto"},
                 {"name": "vol_ratio", "display_name": "量比", "data_type": "text", "width": "auto"},
                 {"name": "amt", "display_name": "短时成交", "data_type": "text", "width": "auto"},
-                {"name": "prem", "display_name": "相对溢价", "data_type": "lark_md", "width": "auto"},
+                {"name": "prem", "display_name": "IOPV折溢价", "data_type": "lark_md", "width": "auto"},
             ]
+            if not is_fast:
+                table_cols.extend(
+                    [
+                        {"name": "ofi", "display_name": "OFI", "data_type": "lark_md", "width": "auto"},
+                        {"name": "score", "display_name": "置信度", "data_type": "text", "width": "auto"},
+                        {"name": "pattern", "display_name": "形态", "data_type": "text", "width": "auto"},
+                    ]
+                )
             table_rows = []
             for it in items:
                 p_short = _pick_short_pct(
@@ -375,16 +471,22 @@ class FeishuNotifier:
                     if is_fast and float(it.get("amount_1m_wan") or 0.0) > 0
                     else float(it.get("amount_5m_wan") or 0.0)
                 )
-                table_rows.append(
-                    {
-                        "etf": f"{it.get('name', '')} ({it.get('code', '')})",
-                        "short_pct": signed_pct_md(p_short, bold=False) if p_short != 0 else "--",
-                        "day_pct": signed_pct_md(float(it.get("pct_chg") or 0.0), bold=False),
-                        "vol_ratio": f"{vr:.2f}x",
-                        "amt": f"{amt_w:.0f}万",
-                        "prem": signed_pct_md(float(it.get("rel_premium_pct") or 0.0), bold=False),
-                    }
-                )
+                row_data: dict[str, Any] = {
+                    "etf": f"{it.get('name', '')} ({it.get('code', '')})",
+                    "short_pct": signed_pct_md(p_short, bold=False) if p_short != 0 else "--",
+                    "day_pct": signed_pct_md(float(it.get("pct_chg") or 0.0), bold=False),
+                    "vol_ratio": f"{vr:.2f}x",
+                    "amt": f"{amt_w:.0f}万",
+                    "prem": signed_pct_md(float(it.get("rel_premium_pct") or 0.0), bold=False),
+                }
+                if not is_fast:
+                    sc = it.get("confidence_score")
+                    row_data["ofi"] = _format_ofi_md(it.get("ofi_60s"))
+                    row_data["score"] = f"{int(sc)}分" if sc is not None else "--"
+                    row_data["pattern"] = action_pattern_label(
+                        str(it.get("action_pattern")) if it.get("action_pattern") else None
+                    )
+                table_rows.append(row_data)
             elements.append(table_card_element(table_cols, table_rows, page_size=max(5, len(table_rows))))
 
         is_same_group = bool(alert.index_group and alert.index_group != "ALL")

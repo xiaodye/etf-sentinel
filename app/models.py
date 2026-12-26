@@ -9,6 +9,13 @@ from pydantic import BaseModel, Field, computed_field
 WatchlistRole = Literal["leader", "secondary"]
 PremiumSource = Literal["iopv", "index_proxy"]
 FuturesCausality = Literal["ETF_LED", "FUTURES_LED", "SYNC", "UNAVAILABLE"]
+ActionPattern = Literal[
+    "SWEEP_BUY",
+    "SUPPORT_ABSORB",
+    "DUMP_SELL",
+    "CAP_PRESSURE",
+    "DIVERGENCE",
+]
 
 
 def code_to_market_code(code: str, exchange: str | None = None) -> str:
@@ -98,6 +105,10 @@ class RealtimeQuote(BaseModel):
     vol_ratio_5m: float = 0.0
     baseline_days_count: int = 0
     outer_inner_delta_5m: float | None = None
+    ofi_60s: float | None = None
+    ofi_300s: float | None = None
+    action_pattern: ActionPattern | None = None
+    confidence_score: int = 0
     signal_level: str = "NORMAL"            # NORMAL / WARN / STRONG
     signal_direction: str = "NEUTRAL"       # BUY / SELL / NEUTRAL
 

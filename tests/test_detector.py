@@ -20,12 +20,14 @@ def _make_quote(
     inner_vol: float = 0.0,
     bid5: float = 1000.0,
     ask5: float = 1000.0,
+    role: str = "leader",
 ) -> RealtimeQuote:
     return RealtimeQuote(
         code=code,
         name=name,
         exchange="SH" if code.startswith("5") else "SZ",
         index_group=group,
+        role=role,  # type: ignore[arg-type]
         price=price,
         pct_chg=pct_chg,
         amount=amount,
@@ -54,8 +56,8 @@ def test_same_index_group_resonance_buy(tmp_path):
 
     # 基准快照
     q0 = [
-        _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.000, 1_000_000_000, 0.0, 0.0, 10000, 10000),
-        _make_quote("510310", "沪深300ETF易方达", "HS300", 4.000, 500_000_000, 0.0, 0.0, 10000, 10000),
+        _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.000, 1_000_000_000, 0.0, 0.0, 10000, 10000, role="leader"),
+        _make_quote("510310", "沪深300ETF易方达", "HS300", 4.000, 500_000_000, 0.0, 0.0, 10000, 10000, role="secondary"),
     ]
     alerts0 = detector.process_quotes(q0, {}, "test", now=t0)
     assert alerts0 == []
@@ -63,10 +65,10 @@ def test_same_index_group_resonance_buy(tmp_path):
     # 5 分钟后两只沪深300 ETF 同步放量 4 倍（成交 4 亿 vs 基线 1 亿），且拉出正溢价 + 主动买盘占优
     q1 = [
         _make_quote(
-            "510300", "沪深300ETF华泰柏瑞", "HS300", 4.020, 1_400_000_000, 0.50, 0.20, 40000, 15000, 5000, 1000
+            "510300", "沪深300ETF华泰柏瑞", "HS300", 4.020, 1_400_000_000, 0.50, 0.20, 40000, 15000, 5000, 1000, role="leader"
         ),
         _make_quote(
-            "510310", "沪深300ETF易方达", "HS300", 4.018, 900_000_000, 0.45, 0.20, 35000, 15000, 4000, 1000
+            "510310", "沪深300ETF易方达", "HS300", 4.018, 900_000_000, 0.45, 0.20, 35000, 15000, 4000, 1000, role="secondary"
         ),
     ]
     alerts1 = detector.process_quotes(q1, {}, "test", now=t1)
@@ -254,12 +256,13 @@ def test_four_factor_direction_and_group_summary_aggregation_without_main_flow(t
         )
         det.process_quotes([q], {}, "sina", now=t0 + timedelta(seconds=6 * i))
 
-    # Huge volume spike on flat price + small premium -> NEUTRAL, summary & card contain NO 主力流 wording
+    # Huge volume spike on flat price + small premium (secondary strategic ETF on Sina) -> NEUTRAL, summary & card contain NO 主力流 wording
     q_spike = RealtimeQuote(
         code="510300",
         name="沪深300ETF华泰柏瑞",
         exchange="SH",
         index_group="HS300",
+        role="secondary",
         price=4.000,
         pct_chg=0.0,
         amount=1_250_000_000.0,

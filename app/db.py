@@ -186,6 +186,10 @@ class Database:
             for k, v in stored.items():
                 if k in DEFAULT_THRESHOLDS:
                     merged[k] = v
+            # 向后兼容：若旧库显式关闭 enable_strong_push 且尚未写入新键，则继承关闭；
+            # enable_nt_warn_push 保持 V2 高信噪比默认 False（仅用户显式保存新键为 True 时开启）
+            if "enable_nt_strong_push" not in stored and stored.get("enable_strong_push") is False:
+                merged["enable_nt_strong_push"] = False
         try:
             merged["baseline_days"] = max(5, min(30, int(merged.get("baseline_days", 15))))
         except (TypeError, ValueError):

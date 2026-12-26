@@ -1,16 +1,22 @@
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, ButtonGroup, Card, Chip, Spinner } from "@heroui/react";
+import { Button, ButtonGroup, Card, Chip, ListBox, Select, Spinner } from "@heroui/react";
 import { Bell, CheckCircle2, RefreshCw, ShieldAlert, Zap } from "lucide-react";
 import { sentinelApi } from "../lib/api";
+import type { ActionPattern } from "../types/api";
 import {
+  ACTION_PATTERN_LABELS,
+  actionPatternChipColor,
   ashareTextClass,
   describeAlertCategory,
   extractAlertShortMetrics,
   fmtSigned,
+  formatActionPattern,
   getSignalVisualStyle,
 } from "../lib/format";
 
 export type AlertLevelFilter = "" | "STRONG" | "WARN" | "HEALTH";
+type PatternFilter = "ALL" | ActionPattern;
 
 interface AlertTimelineProps {
   level: AlertLevelFilter;
@@ -24,7 +30,16 @@ const FILTER_OPTIONS: Array<{ key: AlertLevelFilter; label: string }> = [
   { key: "HEALTH", label: "系统健康" },
 ];
 
+const PATTERN_FILTER_OPTIONS: Array<{ id: PatternFilter; label: string }> = [
+  { id: "ALL", label: "全部行为形态" },
+  ...(Object.entries(ACTION_PATTERN_LABELS) as Array<[ActionPattern, string]>).map(
+    ([id, label]) => ({ id, label })
+  ),
+];
+
 export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
+  const [patternFilter, setPatternFilter] = useState<PatternFilter>("ALL");
+
   const {
     data,
     isLoading,
@@ -38,7 +53,11 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
     staleTime: 15_000,
   });
 
-  const alerts = data?.alerts || [];
+  const alerts = useMemo(() => {
+    const raw = data?.alerts || [];
+    if (patternFilter === "ALL") return raw;
+    return raw.filter((a) => String(a.metrics?.action_pattern || "") === patternFilter);
+  }, [data?.alerts, patternFilter]);
 
   return (
     <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">
@@ -52,6 +71,29 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Select
+            aria-label="行为形态筛选"
+            className="w-36"
+            value={patternFilter}
+            onChange={(key) => {
+              if (key) setPatternFilter(String(key) as PatternFilter);
+            }}
+          >
+            <Select.Trigger className="h-8 min-h-8 rounded-lg border border-border bg-surface px-2.5 text-xs">
+              <Select.Value className="text-xs" />
+              <Select.Indicator />
+            </Select.Trigger>
+            <Select.Popover>
+              <ListBox>
+                {PATTERN_FILTER_OPTIONS.map((opt) => (
+                  <ListBox.Item key={opt.id} id={opt.id} textValue={opt.label}>
+                    {opt.label}
+                  </ListBox.Item>
+                ))}
+              </ListBox>
+            </Select.Popover>
+          </Select>
+
           <ButtonGroup size="sm" variant="outline">
             {FILTER_OPTIONS.map((opt) => (
               <Button
@@ -101,9 +143,29 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
               const style = getSignalVisualStyle(a.level, a.direction);
               const cat = describeAlertCategory(a.category, a.direction, a.metrics);
               const shortM = extractAlertShortMetrics(a.metrics);
+              const actionPattern =
+                typeof a.metrics?.action_pattern === "string" ? a.metrics.action_pattern : "";
+              const confidenceScore =
+                typeof a.metrics?.confidence_score === "number"
+                  ? a.metrics.confidence_score
+                  : null;
+              const ofiVal =
+                typeof a.metrics?.ofi_60s === "number"
+                  ? a.metrics.ofi_60s
+                  : typeof a.metrics?.ofi_300s === "number"
+                    ? a.metrics.ofi_300s
+                    : null;
+              const evidence = Array.isArray(a.metrics?.evidence)
+                ? (a.metrics.evidence as unknown[]).filter(
+                    (x): x is string => typeof x === "string" && x.length > 0
+                  )
+                : [];
               const hasShortMetrics =
                 a.level !== "HEALTH" &&
-                (shortM.pct30s !== null || shortM.pct60s !== null || shortM.volRatio !== null);
+                (shortM.pct30s !== null ||
+                  shortM.pct60s !== null ||
+                  shortM.volRatio !== null ||
+                  ofiVal !== null);
 
               return (
                 <div
@@ -121,6 +183,26 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                         {cat.track === "fast" && <Zap className="h-3 w-3 stroke-[2]" />}
                         <span>{cat.label}</span>
                       </Chip>
+                      {actionPattern && (
+                        <Chip
+                          size="sm"
+                          color={actionPatternChipColor(actionPattern)}
+                          variant="soft"
+                          className="h-5 px-2 text-[11px] font-medium"
+                        >
+                          {formatActionPattern(actionPattern)}
+                        </Chip>
+                      )}
+                      {confidenceScore !== null && confidenceScore > 0 && (
+                        <Chip
+                          size="sm"
+                          color="accent"
+                          variant="soft"
+                          className="h-5 px-2 font-mono text-[11px] font-semibold"
+                        >
+                          置信度 {confidenceScore}/100
+                        </Chip>
+                      )}
                       <Chip
                         size="sm"
                         color={style.chipColor}
@@ -182,7 +264,25 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                           </strong>
                         </span>
                       )}
+                      {ofiVal !== null && (
+                        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
+                          主动 OFI{" "}
+                          <strong className={`font-mono ${ashareTextClass(ofiVal)}`}>
+                            {fmtSigned(ofiVal, 2)}
+                          </strong>
+                        </span>
+                      )}
                     </div>
+                  )}
+
+                  {evidence.length > 0 && (
+                    <ul className="mt-2 space-y-0.5 rounded-lg border border-border/70 bg-surface/60 px-3 py-2 text-[11px] text-muted">
+                      {evidence.map((ev, i) => (
+                        <li key={i} className="leading-relaxed">
+                          • {ev}
+                        </li>
+                      ))}
+                    </ul>
                   )}
 
                   <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-muted tabular-nums">

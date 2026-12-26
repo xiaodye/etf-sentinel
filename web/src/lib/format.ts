@@ -1,4 +1,4 @@
-import type { RealtimeQuote } from "../types/api";
+import type { ActionPattern, RealtimeQuote } from "../types/api";
 
 export function fmtSigned(v: number | null | undefined, digits = 2, suffix = ""): string {
   const n = Number(v || 0);
@@ -25,6 +25,28 @@ export function formatDirectionCn(dir: string): string {
   if (dir === "BUY") return "护盘";
   if (dir === "SELL") return "派发";
   return "分歧";
+}
+
+export const ACTION_PATTERN_LABELS: Record<ActionPattern, string> = {
+  SWEEP_BUY: "扫货急拉",
+  SUPPORT_ABSORB: "放量托底",
+  DUMP_SELL: "派发急跌",
+  CAP_PRESSURE: "放量压盘",
+  DIVERGENCE: "巨量分歧",
+};
+
+export function formatActionPattern(pattern: string | null | undefined): string {
+  if (!pattern) return "";
+  return ACTION_PATTERN_LABELS[pattern as ActionPattern] || pattern;
+}
+
+export function actionPatternChipColor(
+  pattern: string | null | undefined
+): "danger" | "success" | "warning" | "default" {
+  if (pattern === "SWEEP_BUY" || pattern === "SUPPORT_ABSORB") return "danger";
+  if (pattern === "DUMP_SELL" || pattern === "CAP_PRESSURE") return "success";
+  if (pattern === "DIVERGENCE") return "warning";
+  return "default";
 }
 
 export interface EffectivePremiumInfo {

@@ -12,6 +12,7 @@ import {
   ashareTextClass,
   describeVolRatio5m,
   fmtSigned,
+  formatActionPattern,
   formatAlertBadge,
   getEffectivePremium,
   getSignalVisualStyle,
@@ -120,7 +121,12 @@ export function EtfGridWall({
 
   const renderSignalText = (q: RealtimeQuote) => {
     if (q.signal_level === "NORMAL") return null;
-    const label = formatAlertBadge(q.signal_level, q.signal_direction);
+    const score = Number(q.confidence_score || 0);
+    const patLabel = formatActionPattern(q.action_pattern);
+    const label =
+      patLabel && score > 0
+        ? `${patLabel} · ${score}分`
+        : patLabel || formatAlertBadge(q.signal_level, q.signal_direction);
     const { textCls } = getSignalVisualStyle(q.signal_level, q.signal_direction);
     return <span className={`font-mono text-xs font-medium ${textCls}`}>{label}</span>;
   };

@@ -138,10 +138,16 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     # 1分钟瞬时爆量倍数阈值
     "warn_vol_ratio_1m": 4.5,
     "strong_vol_ratio_1m": 7.5,
-    # 最小绝对成交额门槛（万元），避免冷门时段误报
+    # 最小绝对成交额门槛（万元，按主龙头 / 汇金次龙头区分）
     "min_amount_5m_wan": 5000.0,
     "strong_amount_5m_wan": 15000.0,
     "min_amount_1m_wan": 2500.0,
+    "secondary_min_amount_5m_wan": 1500.0,
+    "secondary_strong_amount_5m_wan": 4500.0,
+    "secondary_min_amount_1m_wan": 600.0,
+    # 轨道 1 国家队指纹五维置信度评分线（0–100）
+    "nt_warn_score": 55,
+    "nt_strong_score": 78,
     # 相对基准指数瞬时溢价/折价阈值（百分点，如 0.18 表示 +0.18%）
     "premium_threshold_pct": 0.18,
     # 共振规则
@@ -156,7 +162,9 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     "strong_cooldown_min": 5,
     # 基线回看交易天数（中位数健壮基线，可配置范围 5–30）
     "baseline_days": 15,
-    # 推送总开关
+    # 推送总开关（V2 高信噪比默认：轨道 1 默认仅推强信号/共振，单只线索仅落库上看板）
+    "enable_nt_strong_push": True,
+    "enable_nt_warn_push": False,
     "enable_warn_push": True,
     "enable_strong_push": True,
     "enable_close_report": True,
