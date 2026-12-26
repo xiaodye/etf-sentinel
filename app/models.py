@@ -16,6 +16,11 @@ ActionPattern = Literal[
     "CAP_PRESSURE",
     "DIVERGENCE",
 ]
+RadarAttribution = Literal[
+    "NATIONAL_TEAM_LED",
+    "FUTURES_LED",
+    "SENTIMENT_PULSE",
+]
 
 
 def code_to_market_code(code: str, exchange: str | None = None) -> str:

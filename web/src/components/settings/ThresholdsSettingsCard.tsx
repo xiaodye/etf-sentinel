@@ -25,22 +25,6 @@ interface ThresholdSectionSpec {
 
 const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
   {
-    id: "fast",
-    title: "极速急拉/急跌快信号（30s / 60s）",
-    hint: "大盘宽基（沪深300/上证50/A500）与高弹性宽基分层判定，配合低保底成交过滤真空跳价",
-    icon: <Zap className="h-3.5 w-3.5 stroke-[1.75] text-[#dc2626] dark:text-[#e5484d]" />,
-    fields: [
-      { key: "fast_pct_30s_large", label: "大盘 30s 涨跌阈值 (%)", step: "0.05" },
-      { key: "fast_pct_60s_large", label: "大盘 60s 涨跌阈值 (%)", step: "0.05" },
-      { key: "fast_pct_30s_high_beta", label: "高弹性 30s 阈值 (%)", step: "0.05" },
-      { key: "fast_pct_60s_high_beta", label: "高弹性 60s 阈值 (%)", step: "0.05" },
-      { key: "fast_vol_ratio", label: "极速短时量比门槛 (x)", step: "0.1" },
-      { key: "fast_min_amount_30s_wan", label: "30s 保底成交额 (万)", step: "50" },
-      { key: "fast_min_amount_1m_wan", label: "1m 保底成交额 (万)", step: "100" },
-      { key: "fast_resonance_window_sec", label: "极速共振聚合窗 (秒)", step: "5" },
-    ],
-  },
-  {
     id: "volume",
     title: "轨道 1 · 国家队指纹评分与准入闸门",
     hint: "基于 15 日中位数基线、主/次龙头分级成交门槛与五维 0–100 置信度评分识别高纯度国家队资金流",
@@ -64,6 +48,22 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
     ],
   },
   {
+    id: "fast",
+    title: "轨道 2 · 极速行情雷达（30s / 60s）",
+    hint: "大盘/高弹性分层斜率阈值 + 流动性自适应成交保底 + 自动归因播报，与轨道 1 冷却完全隔离",
+    icon: <Zap className="h-3.5 w-3.5 stroke-[1.75] text-[#dc2626] dark:text-[#e5484d]" />,
+    fields: [
+      { key: "fast_pct_30s_large", label: "大盘 30s 涨跌阈值 (%)", step: "0.05" },
+      { key: "fast_pct_60s_large", label: "大盘 60s 涨跌阈值 (%)", step: "0.05" },
+      { key: "fast_pct_30s_high_beta", label: "高弹性 30s 阈值 (%)", step: "0.05" },
+      { key: "fast_pct_60s_high_beta", label: "高弹性 60s 阈值 (%)", step: "0.05" },
+      { key: "fast_vol_ratio", label: "极速短时量比门槛 (x)", step: "0.1" },
+      { key: "fast_min_amount_30s_wan", label: "30s 保底成交额 (万)", step: "50" },
+      { key: "fast_min_amount_1m_wan", label: "1m 保底成交额 (万)", step: "100" },
+      { key: "fast_resonance_window_sec", label: "极速共振聚合窗 (秒)", step: "5" },
+    ],
+  },
+  {
     id: "guard",
     title: "方向隔离冷却与开盘降敏",
     hint: "买卖方向独立冷却支持 V 型反转即时穿透；开盘前几分钟自动提高门槛滤除竞价毛刺",
@@ -81,9 +81,10 @@ const THRESHOLD_SECTIONS: ThresholdSectionSpec[] = [
 ];
 
 const SWITCH_FIELDS: Array<{ key: BooleanThresholdKey; label: string }> = [
-  { key: "enable_nt_strong_push", label: "轨道1：推送国家队强指纹 / 共振卡片" },
+  { key: "enable_nt_strong_push", label: "轨道1：推送国家队强指纹 / 共振（默认开启）" },
   { key: "enable_nt_warn_push", label: "轨道1：推送单只国家队线索（默认静默）" },
-  { key: "enable_fast_push", label: "轨道2：推送极速急拉/急跌卡片" },
+  { key: "enable_radar_resonance_push", label: "轨道2：推送多只同步极速雷达（默认开启）" },
+  { key: "enable_radar_single_push", label: "轨道2：推送单只极速急拉/跳水（默认静默）" },
   { key: "enable_close_report", label: "15:10 收盘量价快报" },
   { key: "enable_preopen_share_report", label: "08:45 官方份额实锤" },
 ];

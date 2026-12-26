@@ -43,6 +43,10 @@ export type ActionPattern =
   | "DUMP_SELL"
   | "CAP_PRESSURE"
   | "DIVERGENCE";
+export type RadarAttribution =
+  | "NATIONAL_TEAM_LED"
+  | "FUTURES_LED"
+  | "SENTIMENT_PULSE";
 
 export interface FuturesQuote {
   symbol: string;
@@ -286,7 +290,9 @@ export interface WatchlistConfigItem {
 }
 
 export interface ThresholdsConfig {
-  // 极速急拉/急跌快信号阈值（双轨 A）
+  // 轨道 2 极速行情雷达阈值（30s / 60s）
+  enable_radar_resonance_push: boolean;
+  enable_radar_single_push: boolean;
   enable_fast_push: boolean;
   fast_pct_30s_large: number;
   fast_pct_60s_large: number;

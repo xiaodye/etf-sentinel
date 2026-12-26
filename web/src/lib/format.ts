@@ -1,4 +1,4 @@
-import type { ActionPattern, RealtimeQuote } from "../types/api";
+import type { ActionPattern, RadarAttribution, RealtimeQuote } from "../types/api";
 
 export function fmtSigned(v: number | null | undefined, digits = 2, suffix = ""): string {
   const n = Number(v || 0);
@@ -38,6 +38,26 @@ export const ACTION_PATTERN_LABELS: Record<ActionPattern, string> = {
 export function formatActionPattern(pattern: string | null | undefined): string {
   if (!pattern) return "";
   return ACTION_PATTERN_LABELS[pattern as ActionPattern] || pattern;
+}
+
+export const ATTRIBUTION_LABELS: Record<RadarAttribution, string> = {
+  NATIONAL_TEAM_LED: "国家队ETF主导",
+  FUTURES_LED: "期指/宏观主导",
+  SENTIMENT_PULSE: "情绪/消息脉冲",
+};
+
+export function formatAttribution(attr: string | null | undefined): string {
+  if (!attr) return "";
+  return ATTRIBUTION_LABELS[attr as RadarAttribution] || attr;
+}
+
+export function attributionChipColor(
+  attr: string | null | undefined
+): "danger" | "accent" | "warning" | "default" {
+  if (attr === "NATIONAL_TEAM_LED") return "danger";
+  if (attr === "FUTURES_LED") return "accent";
+  if (attr === "SENTIMENT_PULSE") return "warning";
+  return "default";
 }
 
 export function actionPatternChipColor(
@@ -146,27 +166,27 @@ export function describeAlertCategory(
   }
   if (category === "FAST_RESONANCE") {
     return {
-      label: direction === "SELL" ? "极速共振 · 跳水" : "极速共振 · 急拉",
+      label: direction === "SELL" ? "极速雷达 · 共振跳水" : "极速雷达 · 共振急拉",
       track: "fast",
       chipColor: directionChipColor(direction),
     };
   }
   if (category === "FAST_SINGLE" || signalTrack === "fast") {
     return {
-      label: direction === "SELL" ? "极速跳水" : direction === "BUY" ? "极速急拉" : "极速异动",
+      label: direction === "SELL" ? "极速雷达 · 跳水" : direction === "BUY" ? "极速雷达 · 急拉" : "极速雷达",
       track: "fast",
       chipColor: directionChipColor(direction),
     };
   }
   if (category === "GROUP_RESONANCE" || category === "CROSS_RESONANCE") {
     return {
-      label: category === "CROSS_RESONANCE" ? "全池放量共振" : "同指放量共振",
+      label: category === "CROSS_RESONANCE" ? "国家队指纹 · 跨组共振" : "国家队指纹 · 同组共振",
       track: "volume",
       chipColor: directionChipColor(direction),
     };
   }
   return {
-    label: "放量异动",
+    label: "国家队指纹",
     track: "volume",
     chipColor: "warning",
   };

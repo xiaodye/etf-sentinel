@@ -8,14 +8,17 @@ import {
   ACTION_PATTERN_LABELS,
   actionPatternChipColor,
   ashareTextClass,
+  attributionChipColor,
   describeAlertCategory,
   extractAlertShortMetrics,
   fmtSigned,
   formatActionPattern,
+  formatAttribution,
   getSignalVisualStyle,
 } from "../lib/format";
 
 export type AlertLevelFilter = "" | "STRONG" | "WARN" | "HEALTH";
+type TrackFilter = "ALL" | "nt" | "radar";
 type PatternFilter = "ALL" | ActionPattern;
 
 interface AlertTimelineProps {
@@ -30,6 +33,12 @@ const FILTER_OPTIONS: Array<{ key: AlertLevelFilter; label: string }> = [
   { key: "HEALTH", label: "系统健康" },
 ];
 
+const TRACK_FILTER_OPTIONS: Array<{ key: TrackFilter; label: string }> = [
+  { key: "ALL", label: "全部轨道" },
+  { key: "nt", label: "国家队指纹" },
+  { key: "radar", label: "极速行情雷达" },
+];
+
 const PATTERN_FILTER_OPTIONS: Array<{ id: PatternFilter; label: string }> = [
   { id: "ALL", label: "全部行为形态" },
   ...(Object.entries(ACTION_PATTERN_LABELS) as Array<[ActionPattern, string]>).map(
@@ -38,6 +47,7 @@ const PATTERN_FILTER_OPTIONS: Array<{ id: PatternFilter; label: string }> = [
 ];
 
 export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
+  const [trackFilter, setTrackFilter] = useState<TrackFilter>("ALL");
   const [patternFilter, setPatternFilter] = useState<PatternFilter>("ALL");
 
   const {
@@ -54,10 +64,24 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
   });
 
   const alerts = useMemo(() => {
-    const raw = data?.alerts || [];
-    if (patternFilter === "ALL") return raw;
-    return raw.filter((a) => String(a.metrics?.action_pattern || "") === patternFilter);
-  }, [data?.alerts, patternFilter]);
+    let list = data?.alerts || [];
+    if (trackFilter === "nt") {
+      list = list.filter(
+        (a) =>
+          a.category === "SINGLE" ||
+          a.category === "GROUP_RESONANCE" ||
+          a.category === "CROSS_RESONANCE"
+      );
+    } else if (trackFilter === "radar") {
+      list = list.filter(
+        (a) => a.category === "FAST_SINGLE" || a.category === "FAST_RESONANCE"
+      );
+    }
+    if (patternFilter !== "ALL") {
+      list = list.filter((a) => String(a.metrics?.action_pattern || "") === patternFilter);
+    }
+    return list;
+  }, [data?.alerts, trackFilter, patternFilter]);
 
   return (
     <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">
@@ -71,6 +95,20 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ButtonGroup size="sm" variant="outline">
+            {TRACK_FILTER_OPTIONS.map((opt) => (
+              <Button
+                key={opt.key}
+                size="sm"
+                variant={trackFilter === opt.key ? "primary" : "outline"}
+                className="h-8 px-2.5 text-xs font-medium"
+                onPress={() => setTrackFilter(opt.key)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </ButtonGroup>
+
           <Select
             aria-label="行为形态筛选"
             className="w-36"
@@ -145,6 +183,12 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
               const shortM = extractAlertShortMetrics(a.metrics);
               const actionPattern =
                 typeof a.metrics?.action_pattern === "string" ? a.metrics.action_pattern : "";
+              const attribution =
+                typeof a.metrics?.attribution === "string" ? a.metrics.attribution : "";
+              const futuresRef =
+                a.metrics?.futures_ref && typeof a.metrics.futures_ref === "object"
+                  ? (a.metrics.futures_ref as Record<string, unknown>)
+                  : null;
               const confidenceScore =
                 typeof a.metrics?.confidence_score === "number"
                   ? a.metrics.confidence_score
@@ -165,7 +209,8 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                 (shortM.pct30s !== null ||
                   shortM.pct60s !== null ||
                   shortM.volRatio !== null ||
-                  ofiVal !== null);
+                  ofiVal !== null ||
+                  Boolean(futuresRef?.symbol));
 
               return (
                 <div
@@ -183,6 +228,16 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                         {cat.track === "fast" && <Zap className="h-3 w-3 stroke-[2]" />}
                         <span>{cat.label}</span>
                       </Chip>
+                      {attribution && (
+                        <Chip
+                          size="sm"
+                          color={attributionChipColor(attribution)}
+                          variant="soft"
+                          className="h-5 px-2 text-[11px] font-medium"
+                        >
+                          {formatAttribution(attribution)}
+                        </Chip>
+                      )}
                       {actionPattern && (
                         <Chip
                           size="sm"
@@ -270,6 +325,18 @@ export function AlertTimeline({ level, onChangeLevel }: AlertTimelineProps) {
                           <strong className={`font-mono ${ashareTextClass(ofiVal)}`}>
                             {fmtSigned(ofiVal, 2)}
                           </strong>
+                        </span>
+                      )}
+                      {futuresRef && typeof futuresRef.symbol === "string" && (
+                        <span className="rounded-md border border-border bg-surface px-2 py-0.5 text-muted">
+                          期指 {futuresRef.symbol}{" "}
+                          <strong
+                            className={`font-mono ${ashareTextClass(Number(futuresRef.pct_60s || 0))}`}
+                          >
+                            60s {fmtSigned(Number(futuresRef.pct_60s || 0), 2, "%")}
+                          </strong>{" "}
+                          (基差Δ{" "}
+                          {fmtSigned(Number(futuresRef.delta_basis_60s || 0), 2, "%")})
                         </span>
                       )}
                     </div>
