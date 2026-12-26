@@ -7,6 +7,7 @@ import { sentinelApi } from "../lib/api";
 import { CHART_MONO_FONT, getChartPalette, toSignedBarPoint } from "../lib/chartTheme";
 import { ashareTextClass, fmtSigned } from "../lib/format";
 import { useTriggerReport } from "../lib/useTriggerReport";
+import { ShareBreakdownTable } from "./ShareBreakdownTable";
 
 interface ShareFlowPanelProps {
   isDark: boolean;
@@ -18,13 +19,7 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const chartElRef = useRef<HTMLDivElement | null>(null);
   const chartInstRef = useRef<echarts.ECharts | null>(null);
 
-  const {
-    data,
-    isLoading,
-    isFetching,
-    isError,
-    error,
-  } = useQuery({
+  const { data, isLoading, isFetching, isError, error } = useQuery({
     queryKey: ["shares-history", 35],
     queryFn: () => sentinelApi.getSharesHistory(35),
     staleTime: 60_000,
@@ -173,38 +168,6 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
   const missingSummaryText = hasMissingSz
     ? `深市等 ${missingLatest.length} 只该日缺失/未更新（未混入合计）`
     : `${missingLatest.length} 只标的该日未披露（未混入合计）`;
-
-  const formatMissingLabel = (exchange: string, withDate = false) => {
-    if (exchange !== "SZ") return "当日未披露";
-    const szLatest = data?.szse_latest_date;
-    const anchor = data?.latest_date;
-    if (szLatest && anchor && szLatest > anchor) {
-      return withDate ? `深市该日缺失(最新${szLatest})` : "深市该日缺失";
-    }
-    return withDate ? `深市未更新(${szLatest || "暂无"})` : "深市未更新";
-  };
-
-  const renderDeltaBadge = (status?: string) => {
-    if (status === "gap") {
-      return (
-        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-          跨日缺口
-        </Chip>
-      );
-    }
-    if (status === "no_price") {
-      return (
-        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-          待补收盘价
-        </Chip>
-      );
-    }
-    return (
-      <Chip size="sm" variant="soft" className="h-5 px-2 text-[11px] text-muted">
-        首日基准
-      </Chip>
-    );
-  };
 
   return (
     <div className="space-y-4">
@@ -414,114 +377,12 @@ export function ShareFlowPanel({ isDark }: ShareFlowPanelProps) {
         </Card>
       )}
 
-      {/* Latest Breakdown Table */}
-      <Card className="overflow-hidden rounded-xl border border-border bg-surface p-0 shadow-none">
-        <Card.Header className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <span className="text-sm font-semibold text-foreground">
-            最新披露日 ({data?.latest_date || "--"}) 各宽基官方份额增减明细
-          </span>
-          <span className="text-xs text-muted">数据源：上交所 JSON / 深交所官方全量表</span>
-        </Card.Header>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs tabular-nums">
-            <thead>
-              <tr className="border-b border-border bg-surface-secondary/60 text-muted">
-                <th className="px-4 py-2.5 font-medium">代码 / 名称</th>
-                <th className="px-3 py-2.5 font-medium">交易所</th>
-                <th className="px-3 py-2.5 font-medium">分组</th>
-                <th className="px-3 py-2.5 text-right font-medium">总份额(亿份)</th>
-                <th className="px-3 py-2.5 text-right font-medium">单日份额变化(万份)</th>
-                <th className="px-3 py-2.5 text-right font-medium">估算净申赎(亿元)</th>
-                <th className="px-3 py-2.5 text-right font-medium">当日成交(亿元)</th>
-                <th className="px-3 py-2.5 text-right font-medium">涨跌幅</th>
-                <th className="px-4 py-2.5 font-medium">数据来源</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {breakdown.length === 0 && missingLatest.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-muted">
-                    暂无最新披露日明细记录
-                  </td>
-                </tr>
-              ) : (
-                <>
-                  {breakdown.map((r) => (
-                    <tr key={r.code} className="transition-colors hover:bg-surface-secondary/50">
-                      <td className="px-4 py-2.5">
-                        <span className="font-mono font-semibold text-foreground">{r.code}</span>{" "}
-                        <span className="text-muted">{r.name}</span>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-muted">{r.exchange}</td>
-                      <td className="px-3 py-2.5">
-                        <Chip size="sm" variant="soft" className="h-5 px-2 font-mono text-[11px]">
-                          {r.index_group}
-                        </Chip>
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono">
-                        {(r.total_shares_wan / 10000).toFixed(2)}
-                      </td>
-                      <td
-                        className={`px-3 py-2.5 text-right font-mono ${ashareTextClass(r.share_change_wan)}`}
-                      >
-                        {r.share_change_wan !== null && r.share_change_wan !== undefined
-                          ? fmtSigned(r.share_change_wan, 0)
-                          : renderDeltaBadge(r.delta_status)}
-                      </td>
-                      <td
-                        className={`px-3 py-2.5 text-right font-mono font-semibold ${ashareTextClass(r.est_net_flow_yi)}`}
-                      >
-                        {r.est_net_flow_yi !== null && r.est_net_flow_yi !== undefined
-                          ? fmtSigned(r.est_net_flow_yi, 2)
-                          : renderDeltaBadge(r.delta_status)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono">
-                        {r.close_price > 0 ? Number(r.turnover_yi || 0).toFixed(2) : "--"}
-                      </td>
-                      <td
-                        className={`px-3 py-2.5 text-right font-mono ${
-                          r.close_price > 0 ? ashareTextClass(r.pct_chg) : "text-muted"
-                        }`}
-                      >
-                        {r.close_price > 0 ? fmtSigned(r.pct_chg, 2, "%") : "--"}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-muted">{r.source}</td>
-                    </tr>
-                  ))}
-                  {missingLatest.map((m) => (
-                    <tr key={m.code} className="bg-surface-secondary/30 text-muted">
-                      <td className="px-4 py-2.5">
-                        <span className="font-mono font-semibold text-foreground">{m.code}</span>{" "}
-                        <span>{m.name}</span>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono">{m.exchange}</td>
-                      <td className="px-3 py-2.5">
-                        <Chip size="sm" variant="soft" className="h-5 px-2 font-mono text-[11px]">
-                          {m.index_group}
-                        </Chip>
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono">--</td>
-                      <td className="px-3 py-2.5 text-right">
-                        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-                          {formatMissingLabel(m.exchange, false)}
-                        </Chip>
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <Chip size="sm" color="warning" variant="soft" className="h-5 px-2 text-[11px]">
-                          {formatMissingLabel(m.exchange, true)}
-                        </Chip>
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono">--</td>
-                      <td className="px-3 py-2.5 text-right font-mono">--</td>
-                      <td className="px-4 py-2.5 font-mono">待披露</td>
-                    </tr>
-                  ))}
-                </>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+      <ShareBreakdownTable
+        latestDate={data?.latest_date}
+        szseLatestDate={data?.szse_latest_date}
+        breakdown={breakdown}
+        missingLatest={missingLatest}
+      />
     </div>
   );
 }
