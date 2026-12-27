@@ -72,6 +72,20 @@ def test_intraday_net_flow_minute_accumulation_weighting_and_sina_partial(tmp_pa
         for mm in ("10:00", "10:01", "10:02", "10:03", "10:04")
     ]
     db.upsert_minute_bars(bars)
+    # 预置当日 09:30–10:00 完整覆盖的 0 净流起点，使 10:01–10:02 正常累加时 est_flow_partial 保持 False，仅在 10:03 新浪冷备缺失内外盘时翻 True
+    db.upsert_intraday_flow_estimates(
+        [
+            {
+                "trade_date": "2026-12-25",
+                "code": "510300",
+                "est_intraday_net_flow_yi": 0.0,
+                "valid_minutes": 31,
+                "total_minutes": 31,
+                "partial": False,
+                "first_hhmm": "09:30",
+            }
+        ]
+    )
     det = AnomalyDetector(db)
 
     # Minute 1 (10:01): start at 10:00:10, accumulate 1.0亿 with OFI=+0.60 and same-sign IOPV +0.10% -> prem_weight=1.0 -> +0.60亿

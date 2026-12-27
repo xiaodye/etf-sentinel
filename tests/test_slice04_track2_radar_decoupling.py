@@ -327,6 +327,7 @@ async def test_t11_high_snr_default_push_routes_exact_2_of_4_alerts_and_card_v2(
     )
 
     await svc.poll_once(now=datetime(2026, 12, 25, 10, 20, 0, tzinfo=SH_TZ))
+    await svc.drain_pending_pushes()
 
     persisted = db.get_alerts(trade_date="2026-12-25")
     assert len(persisted) == 4

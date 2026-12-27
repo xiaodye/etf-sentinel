@@ -19,6 +19,7 @@ from app.calendar_cn import (
     is_trading_time,
     market_status_label,
     now_cn,
+    requires_positive_turnover,
     trading_elapsed_seconds,
 )
 from app.config import BENCHMARK_INDICES, settings
@@ -33,6 +34,7 @@ from app.engine.reports import (
 from app.fetchers.futures import SinaFuturesProvider, apply_futures_basis
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
 from app.fetchers.providers import FreeQuoteProvider, FuturesProvider, QuoteProvider
+from app.fetchers.realtime import is_valid_quote_snapshot
 from app.fetchers.shares import sync_official_shares
 from app.models import AlertRecord, DegradedItem, FuturesQuote, WatchlistItem
 from app.notifier.feishu import FeishuNotifier
@@ -44,6 +46,8 @@ QUOTE_DEGRADED_ALERT_SEC: float = 300.0  # 主行情持续退化满 5 分钟触�
 MIN_POLL_INTERVAL_SEC: float = 1.0  # 轮询间隔下限（配合同帧去重避免高频空转）
 FUTURES_POST_QUOTE_WAIT_SEC: float = 0.5  # 主行情返回后等待并发期货的宽限上限
 SAME_FRAME_DEDUP_MAX_AGE_SEC: float = 6.0  # 同分钟内相同行情帧去重时间窗
+FEISHU_PUSH_MAX_CONCURRENCY: int = 4  # 后台飞书推送并发上限
+FEISHU_STOP_DRAIN_TIMEOUT_SEC: float = 5.0  # 服务停止时等待在途飞书推送的宽限上限
 
 
 @dataclass
@@ -202,13 +206,24 @@ class SentinelService:
         self._last_frame_slot: tuple[str, str | None] | None = None
         self._last_frame_at: datetime | None = None
         self._health_monitor = CoreHealthMonitor()
+        self._push_tasks: set[asyncio.Task[Any]] = set()
+        self._push_semaphore = asyncio.Semaphore(FEISHU_PUSH_MAX_CONCURRENCY)
 
-    def _quote_degraded_status(self, enabled_codes: list[str]) -> tuple[bool, list[str]]:
+    def _quote_degraded_status(
+        self, enabled_codes: list[str], now: datetime | None = None
+    ) -> tuple[bool, list[str]]:
         if not self.detector.latest_quotes:
             return False, []
         is_sina = self.detector.is_sina_fallback
-        returned_codes = {q.code for q in self.detector.latest_quotes}
-        missing_codes = [c for c in enabled_codes if c not in returned_codes]
+        require_amount = requires_positive_turnover(now or now_cn())
+        valid_codes = {
+            q.code
+            for q in self.detector.latest_quotes
+            if is_valid_quote_snapshot(
+                q.price, q.amount, require_amount=require_amount
+            )
+        }
+        missing_codes = [c for c in enabled_codes if c not in valid_codes]
         return is_sina, missing_codes
 
     def _collect_degraded_items(self, now: datetime | None = None) -> list[DegradedItem]:
@@ -241,8 +256,8 @@ class SentinelService:
                     )
                 )
 
-        # 3. quote_degraded: 主行情降级新浪，或本轮返回标的数量少于启用池
-        is_sina, missing_codes = self._quote_degraded_status(enabled_codes)
+        # 3. quote_degraded: 主行情降级新浪，或本轮有效返回标的数量少于启用池
+        is_sina, missing_codes = self._quote_degraded_status(enabled_codes, now=now)
         if is_sina or missing_codes:
             returned_cnt = len(enabled_codes) - len(missing_codes)
             detail_parts: list[str] = []
@@ -515,9 +530,24 @@ class SentinelService:
             self._http_client = httpx.AsyncClient(**kwargs)
         return self._http_client
 
+    async def drain_pending_pushes(self, timeout: float | None = None) -> None:
+        """等待在途异步飞书推送任务完成（用于服务优雅停机与确定性测试断言）"""
+        pending = list(self._push_tasks)
+        if not pending:
+            return
+        if timeout is None:
+            await asyncio.gather(*pending, return_exceptions=True)
+            return
+        _done, not_done = await asyncio.wait(pending, timeout=timeout)
+        for task in not_done:
+            task.cancel()
+        if not_done:
+            await asyncio.gather(*not_done, return_exceptions=True)
+
     async def stop(self) -> None:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+        await self.drain_pending_pushes(timeout=FEISHU_STOP_DRAIN_TIMEOUT_SEC)
         if self._http_client is not None and not self._http_client.is_closed:
             await self._http_client.aclose()
             self._http_client = None
@@ -548,20 +578,38 @@ class SentinelService:
         if self.detector.latest_quotes:
             self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
 
-    async def _dispatch_health_alert(self, record: AlertRecord, muted: bool) -> None:
+    def _schedule_alert_push(self, record: AlertRecord) -> asyncio.Task[None]:
+        """在受并发限制的后台任务中异步发送飞书告警并回写状态，不阻塞行情轮询主循环"""
+
+        async def _run_push() -> None:
+            async with self._push_semaphore:
+                await self._push_alert_and_update(record)
+
+        task: asyncio.Task[None] = asyncio.create_task(_run_push())
+        self._push_tasks.add(task)
+        task.add_done_callback(self._push_tasks.discard)
+        return task
+
+    def _dispatch_health_alert(self, record: AlertRecord, muted: bool) -> None:
+        should_push = False
         if muted:
             record.pushed = False
             record.push_error = "muted"
         elif self.notifier.is_configured():
-            ok, err = await self.notifier.send_alert(record)
-            record.pushed, record.push_error = ok, err
+            record.pushed = False
+            record.push_error = ""
+            should_push = True
         else:
             record.pushed = False
             record.push_error = "unconfigured"
         self._persist_and_broadcast_alert(record)
+        if should_push:
+            self._schedule_alert_push(record)
 
-    def _is_quote_degraded_now(self, enabled_codes: list[str]) -> bool:
-        is_sina, missing_codes = self._quote_degraded_status(enabled_codes)
+    def _is_quote_degraded_now(
+        self, enabled_codes: list[str], now: datetime | None = None
+    ) -> bool:
+        is_sina, missing_codes = self._quote_degraded_status(enabled_codes, now=now)
         return is_sina or bool(missing_codes)
 
     @staticmethod
@@ -667,7 +715,7 @@ class SentinelService:
         if self._is_duplicate_frame(fingerprint, now=now, evaluate_alerts=evaluate_alerts):
             self._health_monitor.sync_clocks(
                 now,
-                quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
+                quote_is_degraded=self._is_quote_degraded_now(enabled_codes, now=now),
             )
             return []
 
@@ -687,7 +735,7 @@ class SentinelService:
         )
         self._health_monitor.sync_clocks(
             now,
-            quote_is_degraded=self._is_quote_degraded_now(enabled_codes),
+            quote_is_degraded=self._is_quote_degraded_now(enabled_codes, now=now),
         )
         self.broadcaster.publish("snapshot", self.build_live_snapshot(now=now))
         return alerts
@@ -723,7 +771,7 @@ class SentinelService:
             in_continuous = is_continuous_trading(now)
             alerts = await self.refresh_snapshot_now(evaluate_alerts=in_continuous, now=now)
 
-            # 数据源恢复通知
+            # 数据源恢复通知（全源断连及恢复属于最高级失明守护，刻意穿透静音，但仍校验飞书配置）
             if self.detector.health_alert_sent:
                 self.detector.health_alert_sent = False
                 rec = AlertRecord(
@@ -735,9 +783,7 @@ class SentinelService:
                     title="✅ 行情数据源已恢复正常",
                     summary=f"当前活跃数据源：`{self.detector.latest_source}`，盘中监控已恢复。",
                 )
-                ok, err = await self.notifier.send_alert(rec)
-                rec.pushed, rec.push_error = ok, err
-                self._persist_and_broadcast_alert(rec)
+                self._dispatch_health_alert(rec, muted=False)
 
             self.detector.consecutive_errors = 0
 
@@ -753,10 +799,10 @@ class SentinelService:
                 backfill_status=self.backfill_status,
             )
             for h_rec in health_alerts:
-                await self._dispatch_health_alert(h_rec, muted)
+                self._dispatch_health_alert(h_rec, muted)
 
             # 处理新产生的盘中异动告警（4 路独立高信噪比推送开关路由）：
-            # 先全量落库并立即通过 SSE 推送至看板（零飞书网络等待），再并发发送飞书并回写状态
+            # 先全量落库并立即通过 SSE 推送至看板，再通过后台异步任务派发飞书并回写状态，绝不阻塞下一轮轮询
             thresholds = self.db.get_thresholds()
             to_push: list[AlertRecord] = []
             notifier_ready = self.notifier.is_configured()
@@ -782,12 +828,12 @@ class SentinelService:
                     al.push_error = "push_disabled_or_unconfigured"
                 self._persist_and_broadcast_alert(al)
 
-            if to_push:
-                await asyncio.gather(*(self._push_alert_and_update(al) for al in to_push))
+            for al in to_push:
+                self._schedule_alert_push(al)
         except Exception as e:
             self.detector.consecutive_errors += 1
             logger.error("Poll error (#%d): %s", self.detector.consecutive_errors, e)
-            # 连续失败超过约 2 分钟触发健康告警
+            # 连续失败超过约 2 分钟触发最高级失明健康告警（刻意穿透静音）
             threshold_errs = max(10, int(120 / self._effective_poll_interval_seconds()))
             if (
                 self.detector.consecutive_errors >= threshold_errs
@@ -803,10 +849,7 @@ class SentinelService:
                     title="⚠️ 免费行情数据源连续拉取异常",
                     summary=f"腾讯/新浪行情已连续失败 {self.detector.consecutive_errors} 次（最近错误：{e}），系统将持续自动重试。",
                 )
-                if self.notifier.is_configured():
-                    ok, err = await self.notifier.send_alert(hl)
-                    hl.pushed, hl.push_error = ok, err
-                self._persist_and_broadcast_alert(hl)
+                self._dispatch_health_alert(hl, muted=False)
         finally:
             self._poll_running = False
 
@@ -822,7 +865,7 @@ class SentinelService:
         await self.refresh_snapshot_now(evaluate_alerts=False)
         # 在清理当日盘中累加器前先持久化盘中估算净流，供次日 08:45 实锤对照
         est_flow_partial = self.detector.est_flow_partial
-        self.detector.persist_intraday_flow_estimates(now.strftime("%Y-%m-%d"))
+        self.detector.persist_intraday_flow_estimates(now.strftime("%Y-%m-%d"), now=now)
         # 顺手补齐当日完整 1 分钟线和基准日线，并刷新检测器基线缓存与清理盘中自录残留累加器
         try:
             client = self.get_http_client()

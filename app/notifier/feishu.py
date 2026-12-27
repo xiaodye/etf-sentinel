@@ -626,7 +626,7 @@ class FeishuNotifier:
             kpi_column_set(
                 [
                     ("推送协议", f"**{color_md('Card JSON 2.0', 'blue')}**"),
-                    ("轮询节奏", "**3 秒实时**"),
+                    ("轮询节奏", "**2 秒实时**"),
                     ("双轨检测", f"**{color_md('极速 + 放量共振', 'red')}**"),
                 ]
             ),

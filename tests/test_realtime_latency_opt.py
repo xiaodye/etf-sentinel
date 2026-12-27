@@ -316,6 +316,9 @@ async def test_alerts_broadcast_to_sse_before_feishu_and_push_concurrently(
 
         t_start = time.perf_counter()
         await svc.poll_once(now=datetime(2026, 12, 25, 10, 20, 0, tzinfo=SH_TZ))
+        poll_elapsed = time.perf_counter() - t_start
+        assert poll_elapsed < 0.08, f"poll_once should not await Feishu pushes, got {poll_elapsed:.3f}s"
+        await svc.drain_pending_pushes()
         elapsed = time.perf_counter() - t_start
 
         emitted_events: list[str] = []

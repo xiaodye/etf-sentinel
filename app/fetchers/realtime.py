@@ -6,13 +6,14 @@ from typing import Any
 
 import httpx
 
-from app.calendar_cn import now_cn
+from app.calendar_cn import now_cn, requires_positive_turnover
 from app.config import BENCHMARK_INDICES
 from app.fetchers._sources import (
     SINA_REALTIME_HEADERS,
     managed_http_client,
     parse_tencent_qt_amount_yuan,
     safe_float,
+    safe_optional_float,
 )
 from app.models import RealtimeQuote, WatchlistItem
 
@@ -26,6 +27,36 @@ SINA_REALTIME_TIMEOUT = 3.0
 
 SINA_HEADERS = SINA_REALTIME_HEADERS
 _safe_float = safe_float
+
+
+def is_valid_quote_snapshot(
+    price: float, amount: float, *, require_amount: bool
+) -> bool:
+    """判断单只标的实时行情是否有效：始终要求 price > 0，09:35 后同时要求 amount > 0"""
+    if price <= 0:
+        return False
+    if require_amount and amount <= 0:
+        return False
+    return True
+
+
+def _has_any_valid_quote(
+    etf_map: dict[str, dict[str, Any]],
+    enabled_codes: list[str],
+    *,
+    require_amount: bool,
+) -> bool:
+    for code in enabled_codes:
+        row = etf_map.get(code)
+        if not row:
+            continue
+        if is_valid_quote_snapshot(
+            float(row.get("price") or 0.0),
+            float(row.get("amount") or 0.0),
+            require_amount=require_amount,
+        ):
+            return True
+    return False
 
 
 def _build_symbol_maps(
@@ -74,8 +105,8 @@ async def fetch_tencent_batch(
         pre_close = _safe_float(parts[4])
         open_p = _safe_float(parts[5])
         vol_lots = _safe_float(parts[6])
-        outer_vol = _safe_float(parts[7])
-        inner_vol = _safe_float(parts[8])
+        outer_vol = safe_optional_float(parts[7])
+        inner_vol = safe_optional_float(parts[8])
 
         # 五档委买/委卖金额（万元）：price * lots * 100 / 10000 = price * lots / 100
         bid5_wan = 0.0
@@ -184,6 +215,10 @@ async def fetch_realtime_quotes(
     if not enabled:
         return [], {}, "none"
 
+    enabled_codes = [w.code for w in enabled]
+    now = now_cn()
+    require_amount = requires_positive_turnover(now)
+
     tx_etfs: dict[str, dict[str, Any]] = {}
     tx_bench: dict[str, dict[str, Any]] = {}
     sina_etfs: dict[str, dict[str, Any]] = {}
@@ -196,28 +231,39 @@ async def fetch_realtime_quotes(
         except Exception as e:
             logger.warning("Tencent realtime fetch failed: %s", e)
 
-        if not tx_etfs:
+        tx_valid = _has_any_valid_quote(
+            tx_etfs, enabled_codes, require_amount=require_amount
+        )
+        if not tx_valid:
+            if tx_etfs:
+                logger.warning(
+                    "Tencent returned quotes without any valid enabled ETF (require_amount=%s), falling back to Sina",
+                    require_amount,
+                )
             try:
                 sina_etfs, sina_bench = await fetch_sina_batch(active_client, enabled)
             except Exception as e:
                 sina_err = e
                 logger.error("All primary realtime quote sources failed (Sina error: %s)", e)
 
-    if tx_etfs:
+    sina_valid = _has_any_valid_quote(
+        sina_etfs, enabled_codes, require_amount=require_amount
+    )
+    if tx_valid:
         active_source = "tencent"
         primary_etfs = tx_etfs
         benchmarks = tx_bench
-    elif sina_etfs:
+    elif sina_valid:
         active_source = "sina"
         primary_etfs = sina_etfs
         benchmarks = sina_bench
     else:
         if sina_err is not None:
             raise RuntimeError("全部免费行情源拉取失败") from sina_err
-        raise RuntimeError("全部免费行情源拉取失败（返回空行情）")
+        raise RuntimeError("全部免费行情源拉取失败（无启用标的有效行情）")
 
     is_tencent = active_source == "tencent"
-    ts_str = now_cn().strftime("%Y-%m-%d %H:%M:%S")
+    ts_str = now.strftime("%Y-%m-%d %H:%M:%S")
     quotes: list[RealtimeQuote] = []
     for item in enabled:
         primary = primary_etfs.get(item.code)
@@ -247,6 +293,8 @@ async def fetch_realtime_quotes(
             iopv_prem = None
             premium_source = "index_proxy"
 
+        raw_outer = primary.get("outer_vol") if is_tencent else None
+        raw_inner = primary.get("inner_vol") if is_tencent else None
         quotes.append(
             RealtimeQuote(
                 code=item.code,
@@ -262,8 +310,8 @@ async def fetch_realtime_quotes(
                 pct_chg=pct_chg,
                 volume=float(primary.get("volume", 0.0)),
                 amount=float(primary.get("amount", 0.0)),
-                outer_vol=float(primary["outer_vol"]) if is_tencent else None,
-                inner_vol=float(primary["inner_vol"]) if is_tencent else None,
+                outer_vol=float(raw_outer) if raw_outer is not None else None,
+                inner_vol=float(raw_inner) if raw_inner is not None else None,
                 bid5_amount_wan=float(primary.get("bid5_amount_wan", 0.0)),
                 ask5_amount_wan=float(primary.get("ask5_amount_wan", 0.0)),
                 benchmark_pct=bench_pct,

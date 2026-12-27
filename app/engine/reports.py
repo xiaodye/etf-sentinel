@@ -275,7 +275,7 @@ def build_preopen_share_report_card(
             if dir_match
             else color_md("**方向偏离**", "orange")
         )
-        partial_note = "（盘中含冷备缺口）" if est_partial else ""
+        partial_note = "（盘中估流存在缺口）" if est_partial else ""
         reconcile_md = (
             f"**📐 昨日盘中估算 vs 官方实锤对照**{partial_note}\n"
             f"盘中估算（估）：{signed_value_md(intraday_est_yi, ' 亿元')} ｜ "
