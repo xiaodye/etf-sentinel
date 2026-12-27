@@ -44,14 +44,25 @@ def is_trading_time(dt: datetime | None = None) -> bool:
     return morning or afternoon
 
 
+def is_continuous_trading_clock(dt: datetime) -> bool:
+    """按日内时刻判断连续竞价窗口（09:30~11:30, 13:00~15:00），用于过滤盘前/午休/尾盘静态帧"""
+    t = dt.time()
+    return (time(9, 30) <= t <= time(11, 30)) or (time(13, 0) <= t <= time(15, 0))
+
+
+def requires_positive_turnover(dt: datetime) -> bool:
+    """09:35:00 至收盘收尾（15:02:00）期间要求有效行情同时具备 amount > 0，避开早盘集合竞价冷门标的零成交"""
+    t = dt.time()
+    return time(9, 35) <= t <= time(15, 2)
+
+
 def is_continuous_trading(dt: datetime | None = None) -> bool:
     """严格连续竞价时段：09:30~11:30, 13:00~15:00"""
     if dt is None:
         dt = now_cn()
     if not is_trading_day(dt.date()):
         return False
-    t = dt.time()
-    return (time(9, 30) <= t <= time(11, 30)) or (time(13, 0) <= t <= time(15, 0))
+    return is_continuous_trading_clock(dt)
 
 
 def market_status_label(dt: datetime | None = None) -> str:
@@ -188,6 +199,13 @@ def recent_trading_minute_labels(dt: datetime, minutes: int) -> list[str]:
     end_idx = _ACTIVE_MINUTE_INDEX.get(endpoint, len(ACTIVE_TRADING_MINUTE_LABELS) - 1)
     start_idx = max(0, end_idx - minutes + 1)
     return list(ACTIVE_TRADING_MINUTE_LABELS[start_idx : end_idx + 1])
+
+
+def expected_trading_minutes_by(dt: datetime) -> int:
+    """计算截至 dt 所在活跃交易分钟终点标签应累计覆盖的有效交易分钟数（1..241）"""
+    endpoint = minute_endpoint_for_baseline(dt)
+    end_idx = _ACTIVE_MINUTE_INDEX.get(endpoint, len(ACTIVE_TRADING_MINUTE_LABELS) - 1)
+    return end_idx + 1
 
 
 def trading_elapsed_seconds(start: datetime, end: datetime) -> float:

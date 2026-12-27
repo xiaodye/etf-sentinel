@@ -5,13 +5,16 @@ import statistics
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from app.calendar_cn import (
     classify_intraday_minute_slot,
+    expected_trading_minutes_by,
+    is_continuous_trading_clock,
     minute_endpoint_for_baseline,
     now_cn,
     recent_trading_minute_labels,
+    requires_positive_turnover,
 )
 from app.config import INDEX_FUTURES_MAP, LARGE_CAP_GROUPS
 from app.db import Database
@@ -126,8 +129,34 @@ class MinuteBarAccumulator:
             self.last_pattern,
         )
 
+    @property
+    def is_active_minute(self) -> bool:
+        return self.hhmm != "13:00"
+
+    @property
+    def has_oi_volume(self) -> bool:
+        return self.is_active_minute and (self.bar_outer + self.bar_inner) > 0
+
     def has_unflushed_data(self) -> bool:
         return (not self.flushed) or self.last_amount > self.flushed_amount
+
+
+class IntradayFlowSnapshot(NamedTuple):
+    est_flow_yi: float
+    valid_minutes: int
+    total_minutes: int
+    partial: bool
+    first_hhmm: str
+
+
+class MinuteBarUpdate(NamedTuple):
+    is_tail_flush: bool
+    is_close_tail: bool
+    bar_closed: bool
+
+
+def _is_directional(direction: str) -> bool:
+    return direction in ("BUY", "SELL")
 
 
 @dataclass
@@ -136,21 +165,65 @@ class IntradayFlowTracker:
     valid_minutes: int = 0
     total_minutes: int = 0
     partial: bool = False
+    first_hhmm: str = ""
 
-    def record_bar(self, acc: MinuteBarAccumulator) -> None:
+    def note_first_hhmm(self, hhmm: str) -> None:
+        if hhmm and not self.first_hhmm:
+            self.first_hhmm = hhmm
+
+    def effective_first_hhmm(self, acc: MinuteBarAccumulator | None) -> str:
+        return self.first_hhmm or (acc.hhmm if acc is not None else "")
+
+    def record_bar(self, acc: MinuteBarAccumulator) -> bool:
         if acc.flow_closed:
-            return
-        self.total_minutes += 1
+            return False
+        self.note_first_hhmm(acc.hhmm)
+        if acc.is_active_minute:
+            self.total_minutes += 1
         if acc.had_missing_oi:
             self.partial = True
         else:
             bar_flow = acc.estimate_flow_yi()
             self.closed_flow_yi = round(self.closed_flow_yi + bar_flow, 4)
-            if (acc.bar_outer + acc.bar_inner) > 0:
+            if acc.has_oi_volume:
                 self.valid_minutes += 1
         acc.flow_closed = True
+        return True
 
-    def snapshot(self, acc: MinuteBarAccumulator | None) -> tuple[float, int, int, bool]:
+    def has_coverage_gap(
+        self, acc: MinuteBarAccumulator | None, expected_minutes: int | None
+    ) -> bool:
+        first = self.effective_first_hhmm(acc)
+        if first and first != "09:30":
+            return True
+        if expected_minutes is not None and expected_minutes > 0:
+            live_extra = (
+                1
+                if (acc is not None and not acc.flow_closed and acc.is_active_minute)
+                else 0
+            )
+            covered = self.total_minutes + live_extra
+            if (expected_minutes - covered) >= 5:
+                return True
+        return False
+
+    def snapshot(
+        self,
+        acc: MinuteBarAccumulator | None,
+        *,
+        expected_minutes: int | None = None,
+        include_live: bool = True,
+    ) -> IntradayFlowSnapshot:
+        first = self.effective_first_hhmm(acc)
+        partial = self.partial or self.has_coverage_gap(acc, expected_minutes)
+        if not include_live:
+            return IntradayFlowSnapshot(
+                est_flow_yi=round(self.closed_flow_yi, 2),
+                valid_minutes=self.valid_minutes,
+                total_minutes=self.total_minutes,
+                partial=partial,
+                first_hhmm=first,
+            )
         live_flow = (
             0.0
             if (acc is None or acc.flow_closed or acc.had_missing_oi)
@@ -158,14 +231,20 @@ class IntradayFlowTracker:
         )
         valid_mins = self.valid_minutes
         total_mins = self.total_minutes
-        partial = self.partial
         if acc is not None and not acc.flow_closed:
-            total_mins += 1
+            if acc.is_active_minute:
+                total_mins += 1
             if acc.had_missing_oi:
                 partial = True
-            elif (acc.bar_outer + acc.bar_inner) > 0:
+            elif acc.has_oi_volume:
                 valid_mins += 1
-        return round(self.closed_flow_yi + live_flow, 2), valid_mins, total_mins, partial
+        return IntradayFlowSnapshot(
+            est_flow_yi=round(self.closed_flow_yi + live_flow, 2),
+            valid_minutes=valid_mins,
+            total_minutes=total_mins,
+            partial=partial,
+            first_hhmm=first,
+        )
 
 
 @dataclass
@@ -282,6 +361,7 @@ class AnomalyDetector:
         self.latest_group_metrics: dict[str, dict[str, Any]] = {}
         self.latest_source: str = ""
         self.last_poll_at: str = ""
+        self._last_eval_now: datetime | None = None
         self.consecutive_errors: int = 0
         self.health_alert_sent: bool = False
 
@@ -291,11 +371,22 @@ class AnomalyDetector:
             self.latest_source.startswith("sina")
         )
 
+    def _expected_flow_minutes(self, now: datetime | None = None) -> int | None:
+        ref = now or self._last_eval_now
+        if ref is None:
+            return None
+        return expected_trading_minutes_by(ref)
+
     @property
     def est_flow_partial(self) -> bool:
-        return any(t.partial for t in self._flow_trackers.values()) or any(
-            a.had_missing_oi for a in self._minute_acc.values()
-        )
+        expected_mins = self._expected_flow_minutes()
+        codes = set(self._flow_trackers.keys()) | set(self._minute_acc.keys())
+        for code in codes:
+            tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
+            acc = self._minute_acc.get(code)
+            if tracker.snapshot(acc, expected_minutes=expected_mins).partial:
+                return True
+        return False
 
     def _reset_if_new_day(self, trade_date: str) -> None:
         if trade_date != self._current_date:
@@ -312,6 +403,16 @@ class AnomalyDetector:
             self.latest_futures.clear()
             self.latest_group_causality.clear()
             self.latest_group_metrics.clear()
+            # 同交易日进程重启时，从 SQLite 自动回载重启前已封口落库的当日估流
+            for row in self.db.get_intraday_flow_estimates_by_date(trade_date):
+                code = str(row["code"])
+                self._flow_trackers[code] = IntradayFlowTracker(
+                    closed_flow_yi=float(row.get("est_intraday_net_flow_yi") or 0.0),
+                    valid_minutes=int(row.get("valid_minutes") or 0),
+                    total_minutes=int(row.get("total_minutes") or 0),
+                    partial=bool(row.get("partial")),
+                    first_hhmm=str(row.get("first_hhmm") or ""),
+                )
 
     def _get_baseline_info(
         self, code: str, trade_date: str, lookback_days: int
@@ -370,39 +471,64 @@ class AnomalyDetector:
             acc.flushed = True
             acc.flushed_amount = acc.last_amount
 
-    def _finalize_bar_flow(self, code: str, acc: MinuteBarAccumulator) -> None:
-        self._flow_trackers.setdefault(code, IntradayFlowTracker()).record_bar(acc)
+    def _finalize_bar_flow(self, code: str, acc: MinuteBarAccumulator) -> bool:
+        return self._flow_trackers.setdefault(code, IntradayFlowTracker()).record_bar(acc)
 
     def _current_est_flow_yi(self, code: str) -> float:
         tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
-        est_yi, _, _, _ = tracker.snapshot(self._minute_acc.get(code))
-        return est_yi
+        return tracker.snapshot(
+            self._minute_acc.get(code), expected_minutes=self._expected_flow_minutes()
+        ).est_flow_yi
 
-    def persist_intraday_flow_estimates(self, trade_date: str | None = None) -> int:
-        """将当日各标的最终盘中估算净流持久化至 daily_intraday_flow_estimates"""
+    def persist_intraday_flow_estimates(
+        self,
+        trade_date: str | None = None,
+        *,
+        now: datetime | None = None,
+        include_live: bool = True,
+    ) -> int:
+        """将当日各标的盘中估算净流持久化至 daily_intraday_flow_estimates"""
         td = trade_date or self._current_date
         if not td:
             return 0
         codes = sorted(set(self._flow_trackers.keys()) | set(self._minute_acc.keys()))
         if not codes:
             return 0
+        expected_mins = self._expected_flow_minutes(now)
         rows: list[dict[str, Any]] = []
         for code in codes:
             tracker = self._flow_trackers.get(code) or IntradayFlowTracker()
-            est_yi, valid_mins, total_mins, partial = tracker.snapshot(
-                self._minute_acc.get(code)
+            snap = tracker.snapshot(
+                self._minute_acc.get(code),
+                expected_minutes=expected_mins,
+                include_live=include_live,
             )
             rows.append(
                 {
                     "trade_date": td,
                     "code": code,
-                    "est_intraday_net_flow_yi": est_yi,
-                    "valid_minutes": valid_mins,
-                    "total_minutes": total_mins,
-                    "partial": partial,
+                    "est_intraday_net_flow_yi": snap.est_flow_yi,
+                    "valid_minutes": snap.valid_minutes,
+                    "total_minutes": snap.total_minutes,
+                    "partial": snap.partial,
+                    "first_hhmm": snap.first_hhmm,
                 }
             )
         return self.db.upsert_intraday_flow_estimates(rows)
+
+    @staticmethod
+    def _has_valid_oi(q: RealtimeQuote, slot_hhmm: str | None) -> bool:
+        """判断内外盘数据是否有效：缺失为 False；连续竞价（非 09:30 集合竞价）出现有成交额却累计内外盘全 0 也视作缺失"""
+        if q.outer_vol is None or q.inner_vol is None:
+            return False
+        if (
+            slot_hhmm != "09:30"
+            and q.amount > 0
+            and q.outer_vol == 0.0
+            and q.inner_vol == 0.0
+        ):
+            return False
+        return True
 
     def _open_minute_acc(
         self,
@@ -413,9 +539,13 @@ class AnomalyDetector:
         start_outer: float | None = None,
         start_inner: float | None = None,
     ) -> MinuteBarAccumulator:
-        has_oi = q.outer_vol is not None and q.inner_vol is not None
+        has_oi = self._has_valid_oi(q, slot_hhmm)
+        tracker = self._flow_trackers.setdefault(q.code, IntradayFlowTracker())
+        tracker.note_first_hhmm(slot_hhmm)
         if not has_oi:
-            self._flow_trackers.setdefault(q.code, IntradayFlowTracker()).partial = True
+            tracker.partial = True
+        eff_outer = q.outer_vol if has_oi else None
+        eff_inner = q.inner_vol if has_oi else None
         acc = MinuteBarAccumulator(
             hhmm=slot_hhmm,
             open=q.price,
@@ -429,15 +559,15 @@ class AnomalyDetector:
             start_outer=(
                 0.0
                 if (has_oi and slot_hhmm == "09:30" and start_outer is None)
-                else (start_outer if (has_oi and start_outer is not None) else q.outer_vol)
+                else (start_outer if (has_oi and start_outer is not None) else eff_outer)
             ),
             start_inner=(
                 0.0
                 if (has_oi and slot_hhmm == "09:30" and start_inner is None)
-                else (start_inner if (has_oi and start_inner is not None) else q.inner_vol)
+                else (start_inner if (has_oi and start_inner is not None) else eff_inner)
             ),
-            last_outer=q.outer_vol,
-            last_inner=q.inner_vol,
+            last_outer=eff_outer,
+            last_inner=eff_inner,
             last_prem=q.effective_premium_pct,
             last_pattern=q.action_pattern,
             had_missing_oi=(not has_oi),
@@ -448,20 +578,23 @@ class AnomalyDetector:
         self._minute_acc[q.code] = acc
         return acc
 
-    def _update_minute_bar(self, q: RealtimeQuote, trade_date: str, now: datetime) -> bool:
+    def _update_minute_bar(
+        self, q: RealtimeQuote, trade_date: str, now: datetime
+    ) -> MinuteBarUpdate:
         """按与腾讯一致的「分钟终点」口径实时聚合 1 分钟 K 线，并在 11:30/15:00 收尾轮询立即封口落库"""
         slot_hhmm, is_tail_flush = classify_intraday_minute_slot(now)
         if slot_hhmm is None:
-            return False
+            return MinuteBarUpdate(False, False, False)
 
-        has_oi = q.outer_vol is not None and q.inner_vol is not None
+        has_oi = self._has_valid_oi(q, slot_hhmm)
+        bar_closed = False
         acc = self._minute_acc.get(q.code)
         if acc is None:
             start_amt = 0.0 if slot_hhmm == "09:30" else q.amount
             start_vol = 0.0 if slot_hhmm == "09:30" else q.volume
             acc = self._open_minute_acc(q, slot_hhmm, start_amt, start_vol)
         elif acc.hhmm != slot_hhmm:
-            self._finalize_bar_flow(q.code, acc)
+            bar_closed = self._finalize_bar_flow(q.code, acc)
             if acc.has_unflushed_data():
                 self._flush_minute_acc(q.code, trade_date, acc)
             acc = self._open_minute_acc(
@@ -493,8 +626,12 @@ class AnomalyDetector:
         if is_tail_flush:
             if acc.has_unflushed_data():
                 self._flush_minute_acc(q.code, trade_date, acc, mark_flushed_even_if_zero=True)
-            return slot_hhmm == "15:00"
-        return False
+            return MinuteBarUpdate(
+                is_tail_flush=True,
+                is_close_tail=(slot_hhmm == "15:00"),
+                bar_closed=bar_closed,
+            )
+        return MinuteBarUpdate(False, False, bar_closed)
 
     def get_live_minute_bar(self, code: str, trade_date: str) -> dict[str, Any] | None:
         """返回当日尚未封口落库的当前分钟实时累加棒（已封口或跨日返回 None，不覆盖官方回填数据）"""
@@ -1084,7 +1221,11 @@ class AnomalyDetector:
         return ref, elapsed
 
     def _update_futures_windows(
-        self, futures: dict[str, FuturesQuote] | None, now: datetime
+        self,
+        futures: dict[str, FuturesQuote] | None,
+        now: datetime,
+        *,
+        record_ticks: bool = True,
     ) -> tuple[dict[str, FuturesQuote], dict[str, float]]:
         """维护四大股指期货连续有效短窗采样，计算 pct_30s / pct_60s / delta_basis_60s"""
         if not futures:
@@ -1100,6 +1241,13 @@ class AnomalyDetector:
 
         for sym, fq in futures.items():
             if fq.price <= 0:
+                continue
+            if not record_ticks:
+                fq.pct_30s = 0.0
+                fq.pct_60s = 0.0
+                fq.delta_basis_60s = 0.0
+                elapsed_60s_map[sym] = 0.0
+                updated[sym] = fq
                 continue
             samples = self._futures_ticks.setdefault(sym, deque(maxlen=300))
             samples.append(FuturesTickSample(ts=now, price=fq.price, basis_pct=fq.basis_pct))
@@ -1187,9 +1335,15 @@ class AnomalyDetector:
         return result
 
     def _update_benchmark_5m_pct(
-        self, benchmarks: dict[str, dict[str, Any]], now: datetime
+        self,
+        benchmarks: dict[str, dict[str, Any]],
+        now: datetime,
+        *,
+        record_ticks: bool = True,
     ) -> dict[str, float]:
         """追踪基准指数 5 分钟涨跌幅，用于放量托底/放量压盘微结构判定"""
+        if not record_ticks:
+            return {}
         out: dict[str, float] = {}
         cutoff = now - timedelta(seconds=300)
         for grp, b in benchmarks.items():
@@ -1265,10 +1419,16 @@ class AnomalyDetector:
         trade_date = now.strftime("%Y-%m-%d")
         hhmm = minute_endpoint_for_baseline(now)
         self._reset_if_new_day(trade_date)
+        self._last_eval_now = now
 
-        updated_futures, fut_elapsed_map = self._update_futures_windows(futures, now)
+        in_continuous_clock = is_continuous_trading_clock(now)
+        updated_futures, fut_elapsed_map = self._update_futures_windows(
+            futures, now, record_ticks=in_continuous_clock
+        )
         self.latest_futures = updated_futures
-        bench_pct_5m_map = self._update_benchmark_5m_pct(benchmarks, now)
+        bench_pct_5m_map = self._update_benchmark_5m_pct(
+            benchmarks, now, record_ticks=in_continuous_clock
+        )
 
         thresholds = self.db.get_thresholds()
         lookback_days = int(thresholds.get("baseline_days", 15))
@@ -1332,16 +1492,23 @@ class AnomalyDetector:
         ] = []
 
         should_persist_close_flow = False
+        should_persist_closed_bars = False
+        require_amt_for_bar = requires_positive_turnover(now)
         for q in quotes:
             has_valid_quote = q.price > 0 and q.amount > 0
-            is_close_tail = False
-            if record_minute_bars and has_valid_quote:
-                is_close_tail = self._update_minute_bar(q, trade_date, now)
-                if is_close_tail:
+            # 09:35 前允许冷门标的在 price > 0 但 amount == 0 时也记录分钟起点（如 09:30），避免误标全池 est_flow_partial
+            can_track_minute_bar = q.price > 0 and (q.amount > 0 or not require_amt_for_bar)
+            bar_update = MinuteBarUpdate(False, False, False)
+            if record_minute_bars and can_track_minute_bar:
+                bar_update = self._update_minute_bar(q, trade_date, now)
+                if bar_update.bar_closed:
+                    should_persist_closed_bars = True
+                if bar_update.is_close_tail:
                     should_persist_close_flow = True
 
             dq = self._ticks.setdefault(q.code, deque(maxlen=300))
-            if has_valid_quote:
+            if has_valid_quote and in_continuous_clock:
+                valid_tick_oi = self._has_valid_oi(q, hhmm)
                 dq.append(
                     TickSample(
                         ts=now,
@@ -1350,8 +1517,8 @@ class AnomalyDetector:
                         price=q.price,
                         amount=q.amount,
                         volume=q.volume,
-                        outer_vol=q.outer_vol,
-                        inner_vol=q.inner_vol,
+                        outer_vol=q.outer_vol if valid_tick_oi else None,
+                        inner_vol=q.inner_vol if valid_tick_oi else None,
                         effective_premium_pct=q.effective_premium_pct,
                         premium_source=q.premium_source,
                     )
@@ -1454,12 +1621,13 @@ class AnomalyDetector:
                 q.action_pattern = action_pattern
 
             # 用最新分类的行为形态和真 IOPV 折溢价回写当前分钟棒，更新盘中实时估算净流（亿元）
+            # 在 11:30 午盘收尾与 15:00 收盘收尾均即时封口并增量落库，防止午休重启丢失 11:30 分钟棒
             acc_cur = self._minute_acc.get(q.code)
             if acc_cur is not None:
                 acc_cur.last_prem = q.effective_premium_pct
                 acc_cur.last_pattern = q.action_pattern
-                if is_close_tail:
-                    self._finalize_bar_flow(q.code, acc_cur)
+                if bar_update.is_tail_flush and self._finalize_bar_flow(q.code, acc_cur):
+                    should_persist_closed_bars = True
             q.est_intraday_net_flow_yi = self._current_est_flow_yi(q.code)
 
             if not evaluate_alerts or not has_valid_quote:
@@ -1499,19 +1667,28 @@ class AnomalyDetector:
 
         # -------- 轨道 1 第二阶段：五维国家队置信度评分（全组过闸门标的联动可见） --------
         if evaluate_alerts and gated_candidates:
-            # 统计 180s 内同指数同向已过闸门/已触发标的（含本轮 + 近期 _recent_triggers）
+            # 统计 180s 内同指数同向已过闸门/已触发标的（仅 BUY/SELL，排除 NEUTRAL 巨量分歧）
             group_dir_peers: dict[tuple[str, str], dict[str, str]] = {}
             for trig in self._recent_triggers.values():
+                if not _is_directional(trig.direction):
+                    continue
                 group_dir_peers.setdefault((trig.index_group, trig.direction), {})[
                     trig.code
                 ] = trig.role
             for q, direction, _, _, _, _ in gated_candidates:
+                if not _is_directional(direction):
+                    continue
                 group_dir_peers.setdefault((q.index_group, direction), {})[
                     q.code
                 ] = q.role
 
             for q, direction, action_pattern, pct_5m, gate_amt_5m, strong_amt_5m in gated_candidates:
-                peers = group_dir_peers.get((q.index_group, direction), {})
+                is_directional = _is_directional(direction)
+                peers = (
+                    group_dir_peers.get((q.index_group, direction), {})
+                    if is_directional
+                    else {}
+                )
                 sec_codes = [c for c, r in peers.items() if r == "secondary"]
                 gm = self.latest_group_metrics.get(q.index_group) or {}
                 causality = self.latest_group_causality.get(q.index_group, "UNAVAILABLE")
@@ -1533,16 +1710,19 @@ class AnomalyDetector:
 
                 if score_res.score >= nt_warn_score:
                     vol_level: Literal["WARN", "STRONG"] = (
-                        "STRONG" if score_res.score >= nt_strong_score else "WARN"
+                        "STRONG"
+                        if (is_directional and score_res.score >= nt_strong_score)
+                        else "WARN"
                     )
-                    self._recent_triggers[q.code] = self._make_trigger(
-                        q,
-                        now,
-                        direction,
-                        action_pattern=score_res.action_pattern,
-                        confidence_score=score_res.score,
-                        evidence=score_res.evidence,
-                    )
+                    if is_directional:
+                        self._recent_triggers[q.code] = self._make_trigger(
+                            q,
+                            now,
+                            direction,
+                            action_pattern=score_res.action_pattern,
+                            confidence_score=score_res.score,
+                            evidence=score_res.evidence,
+                        )
                     vol_single_candidates[q.code] = (
                         q,
                         VolumeSignalMatch(
@@ -1643,10 +1823,12 @@ class AnomalyDetector:
                     if al is not None:
                         new_alerts.append(al)
 
-        # -------- 轨道 1：国家队指纹强共振（独立 NT: 冷却空间，180s 聚合窗） --------
+        # -------- 轨道 1：国家队指纹强共振（独立 NT: 冷却空间，180s 聚合窗，仅 BUY/SELL 且需达到强信号门槛） --------
         if evaluate_alerts and self._recent_triggers:
             by_group_dir: dict[tuple[str, str], list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
+                if not _is_directional(trig.direction):
+                    continue
                 by_group_dir.setdefault((trig.index_group, trig.direction), []).append(trig)
 
             for (grp, direction), trigs in by_group_dir.items():
@@ -1654,6 +1836,8 @@ class AnomalyDetector:
                     res_score, dom_pattern, pat_cn, ev_pool = self._build_nt_resonance_meta(
                         trigs, direction, grp=grp, is_cross=False
                     )
+                    if res_score < nt_strong_score:
+                        continue
                     gm = self.latest_group_metrics.get(grp) or {}
                     causality = self.latest_group_causality.get(grp, "UNAVAILABLE")
                     names_str = " / ".join(
@@ -1691,6 +1875,8 @@ class AnomalyDetector:
 
             by_dir: dict[str, list[ActiveTrigger]] = {}
             for trig in self._recent_triggers.values():
+                if not _is_directional(trig.direction):
+                    continue
                 by_dir.setdefault(trig.direction, []).append(trig)
             for direction, trigs in by_dir.items():
                 groups = sorted({t.index_group for t in trigs})
@@ -1698,6 +1884,8 @@ class AnomalyDetector:
                     res_score, dom_pattern, pat_cn, ev_pool = self._build_nt_resonance_meta(
                         trigs, direction, grp=None, is_cross=True
                     )
+                    if res_score < nt_strong_score:
+                        continue
                     al = self._try_emit_resonance(
                         cd_key=f"NT:CROSS:{direction}",
                         extra_cd_keys=None,
@@ -1850,7 +2038,9 @@ class AnomalyDetector:
             )
 
         if should_persist_close_flow:
-            self.persist_intraday_flow_estimates(trade_date)
+            self.persist_intraday_flow_estimates(trade_date, now=now, include_live=True)
+        elif should_persist_closed_bars:
+            self.persist_intraday_flow_estimates(trade_date, now=now, include_live=False)
 
         self.latest_quotes = quotes
         self.latest_benchmarks = benchmarks

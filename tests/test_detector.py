@@ -54,13 +54,18 @@ def test_same_index_group_resonance_buy(tmp_path):
     t0 = datetime(2026, 11, 27, 14, 30, 0, tzinfo=SH_TZ)
     t1 = t0 + timedelta(minutes=5)
 
-    # 基准快照
+    # 基准快照（t0 及 t0+4m 持续采样，贴近盘中轮询节奏）
     q0 = [
         _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.000, 1_000_000_000, 0.0, 0.0, 10000, 10000, role="leader"),
         _make_quote("510310", "沪深300ETF易方达", "HS300", 4.000, 500_000_000, 0.0, 0.0, 10000, 10000, role="secondary"),
     ]
     alerts0 = detector.process_quotes(q0, {}, "test", now=t0)
     assert alerts0 == []
+    q_mid = [
+        _make_quote("510300", "沪深300ETF华泰柏瑞", "HS300", 4.010, 1_250_000_000, 0.25, 0.15, 15000, 15000, role="leader"),
+        _make_quote("510310", "沪深300ETF易方达", "HS300", 4.010, 750_000_000, 0.25, 0.15, 15000, 15000, role="secondary"),
+    ]
+    detector.process_quotes(q_mid, {}, "test", now=t0 + timedelta(minutes=4))
 
     # 5 分钟后两只沪深300 ETF 同步放量 4 倍（成交 4 亿 vs 基线 1 亿），且拉出正溢价 + 主动买盘占优
     q1 = [

@@ -33,11 +33,11 @@
 
   <!-- Header -->
   <text x="32" y="42" class="font title">V2 双轨解耦信号检测与盘后官方份额实锤流转图</text>
-  <text x="32" y="62" class="font sub">每 3 秒统一快照输入 → 轨道 1（国家队资金流指纹）与轨道 2（极速行情雷达）并行独立评估 → 冷却隔离互不误杀 → 盘中估流与 T+1 交易所官方实锤闭环</text>
+  <text x="32" y="62" class="font sub">每 2 秒统一快照输入 → 轨道 1（国家队资金流指纹）与轨道 2（极速行情雷达）并行独立评估 → 冷却隔离互不误杀 → 盘中估流与 T+1 交易所官方实锤闭环</text>
 
   <!-- Input Snapshot Banner -->
   <rect x="32" y="82" width="1096" height="62" rx="10" fill="#151c2c" stroke="#2563eb" stroke-width="1.2"/>
-  <text x="48" y="106" class="font ctitle">统一 3 秒盘中快照（09:30–11:30 · 13:00–15:00）</text>
+  <text x="48" y="106" class="font ctitle">统一 2 秒盘中快照（09:30–11:30 · 13:00–15:00）</text>
   <text x="48" y="128" class="font cmuted">24 只宽基 ETF（价格 / 真 IOPV / 60s 折溢价跃迁 ΔPrem / 短窗归一化 OFI / 五档挂单 / 15 日中位数同分钟量比） + 四大期指（IF0 / IH0 / IC0 / IM0 实时基差与因果状态）</text>
 
   <!-- TRACK 1 CONTAINER -->

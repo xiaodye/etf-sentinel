@@ -145,6 +145,7 @@ async def test_quote_degraded_5m_pushes_once_per_day_excludes_lunch_and_recovers
 
         # 13:02:00 -> reaches exactly 5 trading minutes -> 1 HEALTH alert + 1 Feishu push
         await svc.poll_once(now=datetime(2026, 12, 25, 13, 2, 0, tzinfo=SH_TZ))
+        await svc.drain_pending_pushes()
         assert len(feishu_messages) == 1
         alerts = db.get_alerts(level="HEALTH")
         assert len(alerts) == 1
@@ -154,11 +155,13 @@ async def test_quote_degraded_5m_pushes_once_per_day_excludes_lunch_and_recovers
 
         # 13:05:00 still degraded -> NO duplicate alert today
         await svc.poll_once(now=datetime(2026, 12, 25, 13, 5, 0, tzinfo=SH_TZ))
+        await svc.drain_pending_pushes()
         assert len(feishu_messages) == 1
 
         # 13:06:00 Tencent recovers -> 1 recovery HEALTH alert + 1 Feishu push
         tx_ok[0] = True
         await svc.poll_once(now=datetime(2026, 12, 25, 13, 6, 0, tzinfo=SH_TZ))
+        await svc.drain_pending_pushes()
         assert len(feishu_messages) == 2
         alerts_after = db.get_alerts(level="HEALTH")
         assert len(alerts_after) == 2
@@ -224,12 +227,14 @@ async def test_baseline_insufficient_waits_for_backfill_respects_mute_and_recove
     svc.backfill_status = "done"
     await svc.poll_once(now=datetime(2026, 12, 28, 9, 35, 0, tzinfo=SH_TZ))
     await svc.poll_once(now=datetime(2026, 12, 28, 9, 36, 0, tzinfo=SH_TZ))
+    await svc.drain_pending_pushes()
     assert len(feishu_messages) == 1
 
     # 4) Populate 3+ historical days -> recovery HEALTH alert + Feishu push
     _seed_3d_baselines(db, ["510300"])
     svc.detector.invalidate_baselines()
     await svc.poll_once(now=datetime(2026, 12, 28, 9, 37, 0, tzinfo=SH_TZ))
+    await svc.drain_pending_pushes()
     assert len(feishu_messages) == 2
     day2_alerts = db.get_alerts(trade_date="2026-12-28", level="HEALTH")
     assert len(day2_alerts) == 2

@@ -119,6 +119,7 @@ class Database:
                     valid_minutes INTEGER DEFAULT 0,
                     total_minutes INTEGER DEFAULT 0,
                     partial INTEGER DEFAULT 0,
+                    first_hhmm TEXT DEFAULT '',
                     updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (trade_date, code)
                 );
@@ -126,6 +127,15 @@ class Database:
                     ON daily_intraday_flow_estimates (trade_date DESC);
                 """
             )
+            # 非破坏性幂等升级：为旧版 daily_intraday_flow_estimates 补齐 first_hhmm 列
+            flow_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(daily_intraday_flow_estimates)").fetchall()
+            }
+            if "first_hhmm" not in flow_cols:
+                conn.execute(
+                    "ALTER TABLE daily_intraday_flow_estimates ADD COLUMN first_hhmm TEXT DEFAULT ''"
+                )
             # 初始化默认配置（若不存在，或仍为未自定义过的旧版 11 只默认池则自动升级至新版 24 只国家队池）
             existing_watchlist = self._get_raw(conn, "watchlist")
             if not existing_watchlist or (
@@ -589,6 +599,7 @@ class Database:
                 "valid_minutes": int(r.get("valid_minutes") or 0),
                 "total_minutes": int(r.get("total_minutes") or 0),
                 "partial": 1 if r.get("partial") else 0,
+                "first_hhmm": str(r.get("first_hhmm") or ""),
             }
             for r in rows
         ]
@@ -596,36 +607,39 @@ class Database:
             conn.executemany(
                 """
                 INSERT INTO daily_intraday_flow_estimates
-                    (trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at)
-                VALUES (:trade_date, :code, :est_intraday_net_flow_yi, :valid_minutes, :total_minutes, :partial, CURRENT_TIMESTAMP)
+                    (trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, first_hhmm, updated_at)
+                VALUES (:trade_date, :code, :est_intraday_net_flow_yi, :valid_minutes, :total_minutes, :partial, :first_hhmm, CURRENT_TIMESTAMP)
                 ON CONFLICT(trade_date, code) DO UPDATE SET
                     est_intraday_net_flow_yi=excluded.est_intraday_net_flow_yi,
                     valid_minutes=excluded.valid_minutes,
                     total_minutes=excluded.total_minutes,
                     partial=excluded.partial,
+                    first_hhmm=CASE WHEN excluded.first_hhmm != '' THEN excluded.first_hhmm ELSE daily_intraday_flow_estimates.first_hhmm END,
                     updated_at=CURRENT_TIMESTAMP
                 """,
                 payload,
             )
             return len(payload)
 
+    @staticmethod
+    def _normalize_intraday_flow_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["partial"] = bool(d["partial"])
+        d["first_hhmm"] = str(d.get("first_hhmm") or "")
+        return d
+
     def get_intraday_flow_estimates_by_date(self, trade_date: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at
+                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, first_hhmm, updated_at
                 FROM daily_intraday_flow_estimates
                 WHERE trade_date = ?
                 ORDER BY code ASC
                 """,
                 (trade_date,),
             ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["partial"] = bool(d["partial"])
-                out.append(d)
-            return out
+            return [self._normalize_intraday_flow_row(r) for r in rows]
 
     def get_intraday_flow_estimates_history(
         self, days: int = 45
@@ -646,7 +660,7 @@ class Database:
             placeholders = ",".join("?" for _ in dates)
             rows = conn.execute(
                 f"""
-                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, updated_at
+                SELECT trade_date, code, est_intraday_net_flow_yi, valid_minutes, total_minutes, partial, first_hhmm, updated_at
                 FROM daily_intraday_flow_estimates
                 WHERE trade_date IN ({placeholders})
                 ORDER BY trade_date ASC, code ASC
@@ -655,8 +669,7 @@ class Database:
             ).fetchall()
             grouped: dict[str, list[dict[str, Any]]] = {}
             for r in rows:
-                d = dict(r)
-                d["partial"] = bool(d["partial"])
+                d = self._normalize_intraday_flow_row(r)
                 grouped.setdefault(str(d["trade_date"]), []).append(d)
             return grouped
 

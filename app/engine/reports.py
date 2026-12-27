@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.calendar_cn import latest_completed_trading_day, now_cn
+from app.calendar_cn import (
+    ACTIVE_TRADING_MINUTE_LABELS,
+    latest_completed_trading_day,
+    now_cn,
+)
 from app.db import Database
 from app.engine.scoring import compute_flow_reconciliation
 from app.models import DailyShareRecord, RealtimeQuote, WatchlistItem, estimate_net_flow_yi
@@ -42,6 +46,19 @@ def format_szse_dropped_detail(last_share_sync: dict[str, Any] | None) -> str:
     return label
 
 
+def _is_intraday_est_row_partial(row: dict[str, Any]) -> bool:
+    """结合落库标记与全天 241 分钟覆盖度判定盘中估流是否存在缺口（防止盘中崩溃未跑收盘任务时漏报缺口）"""
+    if bool(row.get("partial")):
+        return True
+    first_hhmm = str(row.get("first_hhmm") or "")
+    if first_hhmm and first_hhmm != "09:30":
+        return True
+    total_minutes = int(row.get("total_minutes") or 0)
+    if (len(ACTIVE_TRADING_MINUTE_LABELS) - total_minutes) >= 5:
+        return True
+    return False
+
+
 def _summarize_intraday_est_rows(
     rows: list[dict[str, Any]],
     enabled_codes: set[str],
@@ -53,7 +70,7 @@ def _summarize_intraday_est_rows(
     est_sum = round(
         sum(float(r.get("est_intraday_net_flow_yi") or 0.0) for r in filtered), 2
     )
-    partial = any(bool(r.get("partial")) for r in filtered)
+    partial = any(_is_intraday_est_row_partial(r) for r in filtered)
     diff_yi, dir_match = compute_flow_reconciliation(est_sum, official_yi)
     return est_sum, diff_yi, dir_match, partial
 
@@ -275,7 +292,7 @@ def build_preopen_share_report_card(
             if dir_match
             else color_md("**方向偏离**", "orange")
         )
-        partial_note = "（盘中含冷备缺口）" if est_partial else ""
+        partial_note = "（盘中估流存在缺口）" if est_partial else ""
         reconcile_md = (
             f"**📐 昨日盘中估算 vs 官方实锤对照**{partial_note}\n"
             f"盘中估算（估）：{signed_value_md(intraday_est_yi, ' 亿元')} ｜ "

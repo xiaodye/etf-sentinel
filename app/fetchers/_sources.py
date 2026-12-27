@@ -34,6 +34,21 @@ def safe_float(v: Any, default: float = 0.0) -> float:
         return default
 
 
+def safe_optional_float(v: Any) -> float | None:
+    """将缺失标记（None / 空串 / '-' / 非法值）严格保留为 None，仅对合法数字返回 float"""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s or s == "-":
+            return None
+        v = s
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_tencent_qt_amount_yuan(parts: list[Any]) -> float:
     """从腾讯 qt 字段数组提取精确成交额（元）：优先 parts[35] 第三段，回退 parts[37] 万元"""
     amount = 0.0
