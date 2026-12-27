@@ -948,3 +948,120 @@ async def test_t12_test_card_displays_2_second_polling_interval(tmp_path: Path) 
     content = sent_bodies[0]["content"]
     assert "2 秒实时" in content
     assert "3 秒实时" not in content
+
+
+def test_review_edge_cases_1130_tail_persist_midday_crash_gap_and_0930_illiquid_etf(
+    tmp_path: Path,
+) -> None:
+    """Code-review regressions:
+    1) 11:30 midday tail flush immediately persists 11:30 flow (survives lunch restart).
+    2) Midday crash leaving partial=0 & total_minutes=91 still renders gap notice on 08:45 card.
+    3) Illiquid ETF with price>0, amount==0 at 09:30 does not flip pool-wide est_flow_partial=True.
+    """
+    # 1) 11:30 midday tail flush persists 11:30 flow immediately
+    db_mid = Database(tmp_path / "midday_tail.db")
+    det_mid = AnomalyDetector(db_mid)
+    det_mid.process_quotes(
+        [_quote("510300", "HS300", "leader", 4.000, 100_000_000.0, iopv_prem=0.10, outer_vol=50000, inner_vol=50000)],
+        {"HS300": {"price": 4000.0, "pct_chg": 0.0}},
+        "tencent",
+        now=datetime(2026, 12, 25, 11, 29, 10, tzinfo=SH_TZ),
+    )
+    # 11:30:05 midday tail flush adds +1.0亿 with OFI=+0.60, prem=+0.10 -> +0.60亿 and immediately persists
+    det_mid.process_quotes(
+        [_quote("510300", "HS300", "leader", 4.005, 200_000_000.0, iopv_prem=0.10, outer_vol=130000, inner_vol=70000)],
+        {"HS300": {"price": 4000.0, "pct_chg": 0.0}},
+        "tencent",
+        now=datetime(2026, 12, 25, 11, 30, 5, tzinfo=SH_TZ),
+        evaluate_alerts=False,
+    )
+    persisted_1130 = db_mid.get_intraday_flow_estimates_by_date("2026-12-25")
+    assert len(persisted_1130) == 1
+    assert persisted_1130[0]["est_intraday_net_flow_yi"] == pytest.approx(0.60, abs=0.05)
+
+    # 2) Midday crash: persisted row has partial=False but only 91/241 minutes -> 08:45 card still warns gap
+    db_crash = Database(tmp_path / "midday_crash.db")
+    db_crash.set_config(
+        "watchlist",
+        [
+            {
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "role": "leader",
+                "enabled": True,
+                "weight": 1.5,
+            }
+        ],
+    )
+    db_crash.upsert_intraday_flow_estimates(
+        [
+            {
+                "trade_date": "2026-12-25",
+                "code": "510300",
+                "est_intraday_net_flow_yi": 15.0,
+                "valid_minutes": 91,
+                "total_minutes": 91,
+                "partial": False,
+                "first_hhmm": "09:30",
+            }
+        ]
+    )
+    db_crash.upsert_daily_shares(
+        [
+            {
+                "trade_date": "2026-12-24",
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 5_000_000.0,
+                "share_change_wan": 0.0,
+                "close_price": 4.00,
+                "pct_chg": 0.0,
+                "turnover_yi": 40.0,
+                "est_net_flow_yi": 0.0,
+                "source": "sse_official",
+            },
+            {
+                "trade_date": "2026-12-25",
+                "code": "510300",
+                "name": "沪深300ETF华泰柏瑞",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 5_050_000.0,
+                "share_change_wan": 0.0,
+                "close_price": 4.00,
+                "pct_chg": 0.0,
+                "turnover_yi": 50.0,
+                "est_net_flow_yi": 0.0,
+                "source": "sse_official",
+            },
+        ]
+    )
+    crash_card, _ = build_preopen_share_report_card(db_crash, target_date="2026-12-25")
+    assert "盘中估流存在缺口" in json.dumps(crash_card, ensure_ascii=False)
+
+    # 3) Illiquid ETF with price>0, amount==0 at 09:30 does not flip pool-wide est_flow_partial=True at 09:31
+    db_ill = Database(tmp_path / "illiquid_0930.db")
+    det_ill = AnomalyDetector(db_ill)
+    det_ill.process_quotes(
+        [
+            _quote("510300", "HS300", "leader", 4.000, 15_000_000.0, outer_vol=10000, inner_vol=10000),
+            _quote("510230", "SSE180FIN", "secondary", 2.000, 0.0, outer_vol=0.0, inner_vol=0.0),
+        ],
+        {},
+        "tencent",
+        now=datetime(2026, 12, 25, 9, 30, 0, tzinfo=SH_TZ),
+    )
+    det_ill.process_quotes(
+        [
+            _quote("510300", "HS300", "leader", 4.005, 30_000_000.0, outer_vol=20000, inner_vol=15000),
+            _quote("510230", "SSE180FIN", "secondary", 2.002, 500_000.0, outer_vol=200, inner_vol=100),
+        ],
+        {},
+        "tencent",
+        now=datetime(2026, 12, 25, 9, 30, 40, tzinfo=SH_TZ),
+    )
+    assert det_ill.est_flow_partial is False

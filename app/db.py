@@ -621,6 +621,13 @@ class Database:
             )
             return len(payload)
 
+    @staticmethod
+    def _normalize_intraday_flow_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["partial"] = bool(d["partial"])
+        d["first_hhmm"] = str(d.get("first_hhmm") or "")
+        return d
+
     def get_intraday_flow_estimates_by_date(self, trade_date: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -632,13 +639,7 @@ class Database:
                 """,
                 (trade_date,),
             ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["partial"] = bool(d["partial"])
-                d["first_hhmm"] = str(d.get("first_hhmm") or "")
-                out.append(d)
-            return out
+            return [self._normalize_intraday_flow_row(r) for r in rows]
 
     def get_intraday_flow_estimates_history(
         self, days: int = 45
@@ -668,9 +669,7 @@ class Database:
             ).fetchall()
             grouped: dict[str, list[dict[str, Any]]] = {}
             for r in rows:
-                d = dict(r)
-                d["partial"] = bool(d["partial"])
-                d["first_hhmm"] = str(d.get("first_hhmm") or "")
+                d = self._normalize_intraday_flow_row(r)
                 grouped.setdefault(str(d["trade_date"]), []).append(d)
             return grouped
 
