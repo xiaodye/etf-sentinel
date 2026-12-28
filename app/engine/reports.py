@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from app.calendar_cn import (
     ACTIVE_TRADING_MINUTE_LABELS,
+    is_trading_day,
     latest_completed_trading_day,
     now_cn,
+    previous_trading_day,
 )
 from app.db import Database
 from app.engine.scoring import compute_flow_reconciliation
@@ -34,16 +37,58 @@ def format_szse_dropped_detail(last_share_sync: dict[str, Any] | None) -> str:
     reason = str(last_share_sync.get("szse_dropped_reason") or "").strip()
     if not reason:
         return ""
+    raw_date = str(last_share_sync.get("szse_raw_date") or "").strip()
+    if reason.startswith("after_latest_closed_trading_day:"):
+        max_valid = reason.split(":", 1)[1].strip()
+        head = f"未收盘或超前日期 {raw_date}" if raw_date else "未收盘或超前日期"
+        if max_valid:
+            return f"{head}，最近已收盘日 {max_valid}"
+        return head
     reason_labels = {
         "non_trading_day": "非交易日",
         "future_or_unclosed_date": "未收盘或未来日期",
         "invalid_date_format": "日期格式异常",
+        "invalid_calendar_date": "非法日历日期",
     }
     label = reason_labels.get(reason, reason)
-    raw_date = str(last_share_sync.get("szse_raw_date") or "").strip()
     if raw_date and raw_date not in label:
         return f"{label} {raw_date}"
     return label
+
+
+def is_expected_preclose_szse_rollover(
+    last_share_sync: dict[str, Any] | None,
+    szse_latest: str | None,
+    now: datetime | None = None,
+) -> bool:
+    """
+    判断深交所快照拦截是否属于交易日盘前/盘中正常提前翻日：
+    深交所接口会在开盘前将 metadata.subname 翻为当日交易日（T 日），
+    此时当日尚未收盘清算。若本地深市官方份额已同步至最近已收盘日（max_valid），
+    且被拦截的原始日期恰好是紧接 max_valid 之后的当日交易日，则视为预期防护跳过，
+    不应触发看板或盘前报告的异常告警。
+    """
+    if not last_share_sync or not szse_latest:
+        return False
+    reason = str(last_share_sync.get("szse_dropped_reason") or "").strip()
+    if not reason.startswith("after_latest_closed_trading_day:"):
+        return False
+    max_valid = reason.split(":", 1)[1].strip()
+    raw_date = str(last_share_sync.get("szse_raw_date") or "").strip()
+    if not max_valid or not raw_date:
+        return False
+    try:
+        parsed_raw = date.fromisoformat(raw_date)
+    except ValueError:
+        return False
+    ref_now = now or now_cn()
+    today_str = ref_now.date().strftime("%Y-%m-%d")
+    return (
+        raw_date == today_str
+        and is_trading_day(parsed_raw)
+        and previous_trading_day(parsed_raw) == max_valid
+        and szse_latest >= max_valid
+    )
 
 
 def _is_intraday_est_row_partial(row: dict[str, Any]) -> bool:
@@ -207,9 +252,11 @@ def build_preopen_share_report_card(
     db: Database,
     target_date: str | None = None,
     last_share_sync: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> tuple[dict[str, Any], str]:
     """08:45 盘前交易所官方份额实锤报告（Card JSON 2.0：沪市锚定、异常隔离、红绿净申赎柱图与对齐表格）"""
-    trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day()
+    ref_now = now or now_cn()
+    trade_date = target_date or db.get_anchor_share_date() or latest_completed_trading_day(ref_now)
     resolved_url = db.get_feishu_config().get("web_base_url", "")
     enabled_wl = [w for w in db.get_watchlist() if w.get("enabled", True)]
     enabled_codes = {w["code"] for w in enabled_wl}
@@ -272,7 +319,12 @@ def build_preopen_share_report_card(
             f"⚠️ 覆盖提示：有效核算 **{len(ok_rows)}** 只 ｜ "
             f"未更新/缺口/首日 **{len(missing_items) + len(non_ok_rows)}** 只（未计入合计）"
         )
-    szse_dropped = format_szse_dropped_detail(last_share_sync)
+    szse_latest = db.get_latest_share_date("SZ")
+    szse_dropped = (
+        ""
+        if is_expected_preclose_szse_rollover(last_share_sync, szse_latest, now=ref_now)
+        else format_szse_dropped_detail(last_share_sync)
+    )
     if szse_dropped:
         notice_lines.append(
             f"⚠️ 深市快照防护：本次深交所数据因日期校验未通过已丢弃（{szse_dropped}）"
