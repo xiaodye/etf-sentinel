@@ -30,6 +30,7 @@ from app.engine.reports import (
     build_close_report_card,
     build_preopen_share_report_card,
     format_szse_dropped_detail,
+    is_expected_preclose_szse_rollover,
 )
 from app.fetchers.futures import SinaFuturesProvider, apply_futures_basis
 from app.fetchers.history import backfill_minute_baselines, sync_benchmark_klines
@@ -293,15 +294,19 @@ class SentinelService:
             share_reasons.append(
                 f"{len(missing_price_map)} 只标的存在历史份额缺少收盘价（最早 {earliest_missing}），可点击同步份额触发自愈"
             )
-        szse_dropped = format_szse_dropped_detail(self.last_share_sync)
+        has_sh = any(w.exchange == "SH" for w in enabled_wl)
+        has_sz = any(w.exchange == "SZ" for w in enabled_wl)
+        sse_latest = self.db.get_latest_share_date("SH") if (has_sh and has_sz) else None
+        szse_latest = self.db.get_latest_share_date("SZ") if has_sz else None
+        szse_dropped = (
+            ""
+            if is_expected_preclose_szse_rollover(self.last_share_sync, szse_latest, now=now)
+            else format_szse_dropped_detail(self.last_share_sync)
+        )
         if szse_dropped:
             has_hard_share_issue = True
             share_reasons.append(f"最近一次深交所快照因日期校验未通过已丢弃（{szse_dropped}）")
-        has_sh = any(w.exchange == "SH" for w in enabled_wl)
-        has_sz = any(w.exchange == "SZ" for w in enabled_wl)
         if has_sh and has_sz:
-            sse_latest = self.db.get_latest_share_date("SH")
-            szse_latest = self.db.get_latest_share_date("SZ")
             if sse_latest and (szse_latest is None or szse_latest < sse_latest):
                 if szse_latest is None:
                     share_reasons.append(f"深交所暂无官方份额记录（上交所已披露至 {sse_latest}）")
@@ -909,7 +914,7 @@ class SentinelService:
         sync_res = await sync_official_shares(self.db, wl, backfill_days=3, client=client)
         self.last_share_sync = sync_res
         card, trade_date = build_preopen_share_report_card(
-            self.db, last_share_sync=sync_res
+            self.db, last_share_sync=sync_res, now=now
         )
         ok, err = await self.notifier.send_card(card)
         return {"trade_date": trade_date, "sync": sync_res, "pushed": ok, "error": err}

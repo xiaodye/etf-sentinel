@@ -407,3 +407,167 @@ async def test_degraded_items_lifecycle_and_preopen_report_szse_dropped_footnote
     assert client.get("/api/health").json()["degraded_items"] == []
     assert feishu_hits == 0
     await svc.stop()
+
+
+def test_szse_preclose_rollover_suppressed_when_synced_and_formatted_in_chinese(
+    tmp_path: Path,
+) -> None:
+    """Expected pre-close SZSE rollover on trading day T should not raise shares_attention when SZ is already synced to T-1; lagging or bogus future dates must still alert in Chinese."""
+    from app.engine.reports import format_szse_dropped_detail
+
+    assert (
+        format_szse_dropped_detail(
+            {
+                "szse_dropped_reason": "after_latest_closed_trading_day:2026-12-25",
+                "szse_raw_date": "2026-12-28",
+            }
+        )
+        == "未收盘或超前日期 2026-12-28，最近已收盘日 2026-12-25"
+    )
+    assert (
+        format_szse_dropped_detail(
+            {
+                "szse_dropped_reason": "invalid_calendar_date",
+                "szse_raw_date": "2026-02-30",
+            }
+        )
+        == "非法日历日期 2026-02-30"
+    )
+
+    test_db = Database(tmp_path / "szse_rollover.db")
+    test_db.set_config(
+        "watchlist",
+        [
+            {
+                "code": "510300",
+                "name": "300ETF华泰",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "enabled": True,
+                "weight": 1.5,
+            },
+            {
+                "code": "159919",
+                "name": "300ETF嘉实",
+                "exchange": "SZ",
+                "index_group": "HS300",
+                "enabled": True,
+                "weight": 1.3,
+            },
+        ],
+    )
+    _seed_3d_baselines(test_db, ["510300", "159919"])
+    test_db.upsert_daily_shares(
+        [
+            {
+                "trade_date": "2026-12-24",
+                "code": "510300",
+                "name": "300ETF华泰",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 5000000.0,
+                "share_change_wan": 0.0,
+                "close_price": 4.00,
+                "pct_chg": 0.0,
+                "turnover_yi": 50.0,
+                "est_net_flow_yi": 0.0,
+                "source": "sse_official",
+            },
+            {
+                "trade_date": "2026-12-25",
+                "code": "510300",
+                "name": "300ETF华泰",
+                "exchange": "SH",
+                "index_group": "HS300",
+                "total_shares_wan": 5010000.0,
+                "share_change_wan": 10000.0,
+                "close_price": 4.02,
+                "pct_chg": 0.5,
+                "turnover_yi": 52.0,
+                "est_net_flow_yi": 4.02,
+                "source": "sse_official",
+            },
+            {
+                "trade_date": "2026-12-24",
+                "code": "159919",
+                "name": "300ETF嘉实",
+                "exchange": "SZ",
+                "index_group": "HS300",
+                "total_shares_wan": 2000000.0,
+                "share_change_wan": 0.0,
+                "close_price": 4.10,
+                "pct_chg": 0.0,
+                "turnover_yi": 10.0,
+                "est_net_flow_yi": 0.0,
+                "source": "szse_official",
+            },
+        ]
+    )
+
+    svc = SentinelService(test_db)
+    svc.backfill_status = "done"
+    rollover_sync = {
+        "sse_date": "2026-12-25",
+        "szse_date": "",
+        "szse_raw_date": "2026-12-28",
+        "szse_dropped_reason": "after_latest_closed_trading_day:2026-12-25",
+    }
+    svc.last_share_sync = rollover_sync
+    mon_preopen = datetime(2026, 12, 28, 8, 45, 0, tzinfo=SH_TZ)
+    mon_intraday = datetime(2026, 12, 28, 14, 15, 0, tzinfo=SH_TZ)
+    mon_postclose = datetime(2026, 12, 28, 15, 10, 0, tzinfo=SH_TZ)
+
+    # Case 1: SZ is lagging (only 2026-12-24 in DB < 2026-12-25) -> MUST alert in Chinese
+    lag_items = {i["code"]: i for i in svc.build_degraded_items(now=mon_intraday)}
+    assert "shares_attention" in lag_items
+    assert "未收盘或超前日期 2026-12-28，最近已收盘日 2026-12-25" in lag_items["shares_attention"]["detail"]
+    assert "after_latest_closed_trading_day" not in lag_items["shares_attention"]["detail"]
+
+    lag_card, _ = build_preopen_share_report_card(
+        test_db, last_share_sync=rollover_sync, now=mon_preopen
+    )
+    lag_card_text = json.dumps(lag_card, ensure_ascii=False)
+    assert "未收盘或超前日期 2026-12-28，最近已收盘日 2026-12-25" in lag_card_text
+    assert "after_latest_closed_trading_day" not in lag_card_text
+
+    # Case 2: SZ is synced through 2026-12-25 -> expected T-day pre-close rollover is suppressed all day
+    test_db.upsert_daily_shares(
+        [
+            {
+                "trade_date": "2026-12-25",
+                "code": "159919",
+                "name": "300ETF嘉实",
+                "exchange": "SZ",
+                "index_group": "HS300",
+                "total_shares_wan": 2005000.0,
+                "share_change_wan": 5000.0,
+                "close_price": 4.12,
+                "pct_chg": 0.4,
+                "turnover_yi": 11.0,
+                "est_net_flow_yi": 2.06,
+                "source": "szse_official",
+            }
+        ]
+    )
+    for ts in (mon_preopen, mon_intraday, mon_postclose):
+        items = {i["code"]: i for i in svc.build_degraded_items(now=ts)}
+        assert "shares_attention" not in items
+
+    ok_card, _ = build_preopen_share_report_card(
+        test_db, last_share_sync=rollover_sync, now=mon_preopen
+    )
+    assert "深市快照防护" not in json.dumps(ok_card, ensure_ascii=False)
+
+    # Case 3: Bogus future date (2026-12-29 on 2026-12-28) -> MUST still alert even if 2026-12-25 is synced
+    svc.last_share_sync = {
+        "sse_date": "2026-12-25",
+        "szse_date": "",
+        "szse_raw_date": "2026-12-29",
+        "szse_dropped_reason": "after_latest_closed_trading_day:2026-12-25",
+    }
+    future_items = {i["code"]: i for i in svc.build_degraded_items(now=mon_intraday)}
+    assert "shares_attention" in future_items
+    assert (
+        "未收盘或超前日期 2026-12-29，最近已收盘日 2026-12-25"
+        in future_items["shares_attention"]["detail"]
+    )
